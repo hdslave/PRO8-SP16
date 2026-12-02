@@ -1,5 +1,7 @@
 # PRO8
 
+> **The SP-16 port is a work in progress.**
+
 **An 8-voice analog polysynth plugin for macOS and Windows — CLAP, VST3 and AU.**
 
 ![PRO8](docs/media/pro8.png)
