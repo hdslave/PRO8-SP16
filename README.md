@@ -1,6 +1,6 @@
 # PRO8
 
-> **The SP-16 port is a work in progress.**
+> **SP-16 edition:** the stereo CLAP port for hdslaveOS-SP16 has 18 six-knob banks and the original factory patches. See the [SP-16 controls and build guide](sp16/README.md).
 
 **An 8-voice analog polysynth plugin for macOS and Windows — CLAP, VST3 and AU.**
 

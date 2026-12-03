@@ -3,6 +3,7 @@
 // PRO-800 behavioural DSP engine (portable C++17, no dependencies). Model spec: docs/MODEL.md
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cmath>
 #include <random>
@@ -11,8 +12,12 @@
 
 namespace p800 {
 
-constexpr int NV = 64;          // voice slots; nvoices of them play (8 = the unit; 16/32/64 repeat the measured 8 voices' traits)
 constexpr int NV_HW = 8;
+#ifdef PRO8_SP16
+constexpr int NV = NV_HW;
+#else
+constexpr int NV = 64;          // Extra desktop voices repeat the measured eight voices' traits.
+#endif
 
 constexpr double ATT_START_LV = -0.045;   // = ATT_START in p800_tables.h
 
@@ -24,11 +29,17 @@ struct Env {
     void gate_off() { if (st != Idle) st = Release; }
     // T* = full-scale segment times (s); exp: exponential segments
     double tick(double dt, double Ta, double Td, double S, double Tr, bool exp);
+#ifdef PRO8_SP16
+    struct Rates {
+        double attack, decay, sustain, release;
+        bool exponential;
+    };
+    double tick(const Rates& rates);
+#endif
 };
 
 struct Osc {
     double ph = 0;          // 0..1, saw = 1-2ph (jumps up at wrap), recorded polarity
-    double out = 0;
 };
 
 // exact memo: f(x) is recomputed only when x changes (bit-identical results, saves the transcendental calls on steady values)
@@ -36,6 +47,15 @@ struct Memo { double in = std::nan(""), out = 0; template <class F> double opera
 struct Memo2 { double a = std::nan(""), b = 0, out = 0; template <class F> double operator()(double x, double y, F f) { if (x != a || y != b) { a = x; b = y; out = f(x, y); } return out; } };
 struct Voice {
     int note = -1, vel = 0; bool gate = false; uint32_t age = 0;
+#ifdef PRO8_SP16
+    double velocityCurve = 0, velocity = 0;
+    double cachedPitch = std::nan(""), pitchCents = 0, oscDeviationA = 0, oscDeviationB = 0, pitchCorrection = 0;
+    Memo2 warpedCutoff;
+    struct FilterCoefficients {
+        double hz = std::nan("");
+        double gl = 0, gq = 0, h1 = 0, ain = 0, g = 0, g2 = 0, a = 0, kSlope = 0;
+    } filter;
+#endif
     double pitch = 0, pitch_target = 0, glide_rate = 0;   // in semitones (MIDI note units)
     Osc a, b;
     Env aenv, fenv;
@@ -46,10 +66,25 @@ struct Voice {
     double interval = 0;                                // unison chord interval (semitones)
     int uslot = -1; double pend_iv = 0;                 // unison slot (detune fan position), interval of a stolen voice's next note
     double rja = 0, rjb = 0, rjf = 1;
-    Memo m_inca, m_incb, m_hfa, m_hfb, m_gl, m_gq, m_ks, m_vc; Memo2 m_warp, m_vint;
+    Memo m_inca, m_incb, m_hfa, m_hfb;
+    Memo2 m_vint;
+#ifndef PRO8_SP16
+    Memo m_gl, m_gq, m_ks, m_vc;
+    Memo2 m_warp;
     Memo mc_ta, mc_td, mc_tr, mc_fta, mc_ftd, mc_ftr, mc_sus, mc_md, mc_lpp, mc_fca, mc_fcb, mc_ndb, mc_cfl, mc_rk, mc_tr0;   // patch-derived (exact memos)
+#endif
     uint64_t rs = 1;                                    // own noise generator (xorshift64*): voices share no state -> render on several cores
-    double rnd() { rs ^= rs >> 12; rs ^= rs << 25; rs ^= rs >> 27; return (double)((rs * 2685821657736338717ULL) >> 11) * (2.0 / 9007199254740992.0) - 1.0; }                   // VINTAGE > 50 %: random per-note detune of osc A/B (cents), cutoff factor
+    double rnd() {
+        rs ^= rs >> 12; rs ^= rs << 25; rs ^= rs >> 27;
+        const uint64_t bits = (rs * 2685821657736338717ULL) >> 11;
+#ifdef PRO8_SP16
+        // The 53-bit value is exact as two native 32-bit VFP conversions.
+        const double value = double(uint32_t(bits >> 32)) * 4294967296.0 + double(uint32_t(bits));
+#else
+        const double value = double(bits);
+#endif
+        return value * (2.0 / 9007199254740992.0) - 1.0;
+    }
     double nz = 0;                                      // noise source low-pass state
     double hfa = 0, hfb = 0;                            // VCO high-pitch rolloff states
     double sync_res = 0;                                // decaying remainder of a sync reset jump
@@ -61,6 +96,10 @@ struct Voice {
     double drift_a = 0, drift_b = 0;
     double cv_as = 0;                                   // AMP CV slew (RC bridged by diodes)                    // slow VCO drift (cents)                          // mixer: 47 uF coupling states (one per VCO)                                 // CV states initialised (they persist between notes, like the S&H)
     double rbp = 0, rlp = 0;                            // VCA CV ring (band-pass) states
+    bool audio_idle() const {
+        return aenv.st == Env::Idle && !gate && steal <= 0 &&
+               std::fabs(rbp) + std::fabs(rlp) < 1e-6 && cv_as < 1e-6;
+    }
     double xprev = 0;                                   // filter input of the previous sample (2x oversampling)
     double sync_hold = 0;                               // A held at its start after a sync reset (s)
 };
@@ -76,6 +115,9 @@ public:
         if (!smooth) { P = p; Pt = p; glide_p = false; }
         else { Patch keep = P; P = p; double* d[64]; int n = 0; keep.each_cont([&](double& x) { d[n++] = &x; }); n = 0;
                P.each_cont([&](double& x) { x = *d[n++]; }); Pt = p; glide_p = true; }
+#ifdef PRO8_SP16
+        controls_dirty = true;
+#endif
         change_arp_mode(arp_ui_mode >= 0 ? arp_ui_mode : p.arp);
     }
     const Patch& patch() const { return P; }
@@ -86,13 +128,19 @@ public:
     void set_poly_unison(bool on) { if (on == poly_uni) return; all_notes_off(); poly_uni = on; }                     // unison stacks per note, playable polyphonically
     void set_mono(bool on) { if (on == mono) return; all_notes_off(); mono = on; mono_held.clear(); }              // MONO: one voice, last-note priority
     int alloc_voice(bool oldest);
-    int pool() const { return poly_uni && P.unison ? std::min(NV, std::max(nvoices, uni_n * 8)) : nvoices; }   // POLY UNISON: 8 notes x a full stack (multi-core)
+    int pool() const {
+#ifdef PRO8_SP16
+        return nvoices;
+#else
+        return poly_uni && P.unison ? std::min(NV, std::max(nvoices, uni_n * 8)) : nvoices;
+#endif
+    }
     bool on(int i) const { return i < pool() && (i >= NV_HW || (mask >> i & 1)); }
     void set_calibrated_output(bool on) { cal = on; }   // level = Scarlett dBFS of the recordings
     void set_seed(uint32_t s) { rng.seed(s); for (int i = 0; i < NV; ++i) V[i].rs = 0x9E3779B97F4A7C15ULL * (uint64_t)(i + 1) ^ s; }
     void set_threads(int n);
     // user settings, per engine (several plugin instances): character amount, extra vintage, oscillator spread, master tune (cents)
-    void set_character(double vint, double vint_x, double spread) { u_vint = vint; u_vx = vint_x; u_spread = spread; }
+    void set_character(double vint, double vint_x, double spread);
     void set_master_tune(double cents) { u_tune = cents; }   // worker threads for the voices (0 = all on the calling thread)
     void midi(uint8_t st, uint8_t d1, uint8_t d2);
     void note_on(int n, int v);
@@ -100,19 +148,58 @@ public:
     void note_off(int n);
     void all_notes_off();
     void render(float* out, int n);                     // mono
+#ifdef PRO8_SP16
+    void choke(int key);
+    void reset_runtime();
+    bool sounding(int key = -1) const;
+    void set_arp_gate(double gate) { arp_gate = gate; }
+    void set_tuning_expression(double semitones) { tuning_expression = semitones * 100; }
+#endif
 
 private:
     double tick_voice(Voice& v, int idx, double lfo, double lfo_noise, double vib, double lfo_pw);
+#ifndef PRO8_SP16
     struct Pool; Pool* pool_ = nullptr; int nthreads = -1;   // voice workers (multi-core)
     std::vector<double> sh_lfo, sh_ln, sh_vib, sh_pw, vbuf;   // per-block shared modulation and per-voice output
-    double osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, double duty, double sqr_amp, bool& wrapped, double& wrap_frac);
+#endif
+    double osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, double duty, double* wrapFraction = nullptr);
     void start_voice(int i, int note, int vel, double interval, bool from_zero);
     double sr, dt, out_sr = 48000, noise_c = 1, noise_norm = 1, vca_c = 1, pw_cv_c = 1, lfo_pw_sm = 0;
     static constexpr int DEC_TAPS = 95;
-    double dec_h[DEC_TAPS] = {0}, dec_buf[DEC_TAPS] = {0}; int dec_pos = 0;
+    double dec_h[DEC_TAPS] = {0};
+#ifdef PRO8_SP16
+    double dec_buf[2 * DEC_TAPS] = {0};
+#else
+    double dec_buf[DEC_TAPS] = {0};
+#endif
+    int dec_pos = 0;
     double lp1_b = 1, lp1_a = 0, lp1_x = 0, lp1_y = 0, bq_b0 = 1, bq_b1 = 0, bq_b2 = 0, bq_a1 = 0, bq_a2 = 0, bq_z1 = 0, bq_z2 = 0;
     Patch P, Pt;                                      // current (gliding) and target patch
     bool glide_p = false;
+#ifdef PRO8_SP16
+    uint32_t control_frame = 0;
+    double drift_a_step = 0, drift_b_step = 0, knob_step = 0;
+    double tuning_expression = 0;
+    double cv_step = 0, amp_step = 0, filter_step = 0, mixer_step = 0, ring_g = 0;
+    double resonance_hp = 0, ring_width = 0, ring_divisor = 1;
+    struct PatchControls {
+        std::array<double, 7> ampInputs{}, filterInputs{};
+        Env::Rates ampRates, filterRates;
+        double filterReleaseTime;
+        double widthA, widthB, pitchA, pitchB, fineB, mixA, mixB, resonance, modDelay;
+        double pwmAmount, lfoCents, ampVelocity, filterVelocity, filterEnv, cutoff, warp, cutoffLevel;
+        double polyEnv, polyPitch, polyFilter, noiseLevel, keytrack;
+        int keyReference;
+        bool pitchLfoA, pitchLfoB, pulseLfo, filterLfo;
+    } controls{};
+    struct VoiceCharacter {
+        double cutoffScale = 1.0, cutoffSlope = 0.0, resonance = 1.0;
+    } character[NV_HW];
+    double tuningSpread = 0.0, driftSpread = 1.0;
+    Memo2 oscPitchA, oscPitchB;
+    bool controls_dirty = true;
+    void update_controls();
+#endif
     double last_pitch = -1;                          // last note played (glide start for a voice without history)
     Voice V[NV];
     uint8_t mask = 0xFF;

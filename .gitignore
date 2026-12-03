@@ -1,3 +1,5 @@
 plugin/build/
 plugin/third_party/
 .DS_Store
+
+/build/

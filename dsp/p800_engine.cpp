@@ -2,13 +2,17 @@
 // Copyright (C) 2026 mtzvfilm. PRO8 - https://github.com/mtzvfilm/PRO8
 // PRO-800 behavioural DSP engine. Every law comes from docs/RESULTS.md; constants still to be calibrated are marked CAL.
 #include "p800_engine.h"
+#include <array>
+#ifndef PRO8_SP16
 #include <thread>
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
 #include <functional>
+#endif
 #include <algorithm>
 #include <cmath>
+#include "p800_math.h"
 #include <string>
 #include "p800_tables.h"
 #include "p800_tables_gen.h"
@@ -36,7 +40,7 @@ static double TRI_DLY = 0.0, SQR_DLY = 0.0, EDGE_DLY = 4e-6;   // s, shaper dela
 static double TRI_SKEW = 1.0;    // scale of the pitch-dependent triangle skew below
 // triangle trough at 0.5+skew; the skew grows with pitch (fitted to the even harmonics of m_osc_full C1..C6)
 static const Pt TRI_SKEW_T[] = {{24, 0.0014}, {36, 0.0020}, {48, 0.0030}, {60, 0.0031}, {72, 0.0035}, {84, 0.0030}, {96, 0.0030}};
-static inline double tri_skew(double fhz) { return TRI_SKEW * interp(TRI_SKEW_T, 69.0 + 12.0 * std::log2(std::max(fhz, 1.0) / 440.0)); }
+static inline double tri_skew(double fhz) { return TRI_SKEW * interp(TRI_SKEW_T, 69.0 + 12.0 * p800math::log2(std::max(fhz, 1.0) / 440.0)); }
 static const double TRI_AMP = 1.39, SQR_AMP = 0.82, NOISE_FULL = 0.365;
 static double VCA_RING_F = 1.2, VCA_RING_Q = 0.5, VCA_RING_K = -0.07;   // fitted on 12 decay/release takes: tail level error 7.4 -> 3.5 dB
 static double NOISE_LP_HZ = 40000.0;   // noise source: flat (its 11 kHz limit only made up for the black-box filter; grid cut 104: 3.4 -> 1.5 dB)
@@ -48,18 +52,18 @@ static inline double polyblep(double t, double dt) {
     if (t > 1.0 - dt) { double x = (t - 1.0) / dt; return x * x + x + x + 1.0; }
     return 0.0;
 }
-static inline double wrap01(double x) { return x - std::floor(x); }
+static inline double wrap01(double x) { return x - p800math::floor(x); }
 // cutoff knob -> fc: fitted table (MIDI 16..120), the old measured law outside, joined smoothly
 // cutoff knob -> linear fc before the filter's high-frequency compression (filt_warp); anchored on the resonant peaks
 // of m_filter_full (res 120, 21:41) and the self-oscillation of m_env_full (filter env sustain sweep)
 static double GB_KNOB0 = 70;   // CAL table value at cutoff knob 0 (A-51 factory: -38.9 -> -25.8 dB, unit -24.5; Starsky A-17: -5 -> -1 dB)
 static double cutoff_hz_tab(double v, const double* T) {
     double m = v * 127.0 / 65535.0;
-    if (m <= 16 && GB_KNOB0 > 0) return std::exp(std::log(GB_KNOB0) + m / 16.0 * (std::log(T[0]) - std::log(GB_KNOB0)));   // bottom of the knob (CAL)
+    if (m <= 16 && GB_KNOB0 > 0) return p800math::exp(p800math::log(GB_KNOB0) + m / 16.0 * (p800math::log(T[0]) - p800math::log(GB_KNOB0)));   // bottom of the knob (CAL)
     if (m <= 16) return interp(CUTOFF_HZ, v, true) * (T[0] / interp(CUTOFF_HZ, 16 * 65535.0 / 127, true));
     if (m >= 120) return interp(CUTOFF_HZ, v, true) * (T[13] / interp(CUTOFF_HZ, 120 * 65535.0 / 127, true));
     int i = std::min(12, (int)((m - 16) / 8)); double f = (m - FILT_FC_MIDI[i]) / 8.0;
-    return std::exp(std::log(T[i]) + f * (std::log(T[i + 1]) - std::log(T[i])));
+    return p800math::exp(p800math::log(T[i]) + f * (p800math::log(T[i + 1]) - p800math::log(T[i])));
 }
 // low resonance: the spectrum-fitted table (m_filter_full); high resonance: the peak-anchored table + HF compression
 // grey-box V3320 constants (CAL marks values fitted on recordings; the rest come from the circuit)
@@ -80,7 +84,8 @@ static double FSLEW_OCT = 1.0;         // CAL diode threshold in octaves of filt
 static double GB_WC_MIN = 39.4, GB_WC_MAX = 36000.0;   // filter CV range of the unit: self-oscillation 21.2 Hz .. 20.45 kHz (m_fenv)
 // V3320 exponential converter error at high control current: pole frequency compresses above ~10 kHz, as a function of
 // frequency (so knob and envelope bend alike; m_greybox peaks + m_fenv env amounts)
-static double GB_WARP_F = 35000.0, GB_WARP_N = 3.0;   // search on m_fenv env amounts with the knob peaks held: rms ~20 c (was +370 c at amount 49152)
+static double GB_WARP_F = 35000.0;
+[[maybe_unused]] static double GB_WARP_N = 3.0;   // search on m_fenv env amounts with the knob peaks held: rms ~20 c (was +370 c at amount 49152)
 // VCO mixer (Maffez trace): each VCO's selected waves sum into 560 ohm, 47 uF coupling (~6 Hz), V13700 level OTA whose input
 // sees tens of mV (saw 10 Vpp via 165k: +-17 mV against 2 VT = 52 mV) -> tanh(MIX_OTA_K x)/MIX_OTA_K per unit of saw amplitude
 static double MIX_HP_HZ = 6.0, MIX_OTA_K = 0.1;   // OTA input practically linear: any visible tanh worsened the m_osc_full waves (0.48 -> 0.65 dB at 0.33)
@@ -135,29 +140,76 @@ double Env::tick(double dt, double Ta, double Td, double S, double Tr, bool exp)
     switch (st) {
     case Idle: lv = 0; break;
     case Attack:
-        if (exp) { lv += (EXP_ATT_TARGET - lv) * (1.0 - std::exp(-dt / (EXP_ATT_TAU * Ta))); if (lv >= 1.0) { lv = 1; st = Decay; } }
+        if (exp) { lv += (EXP_ATT_TARGET - lv) * (1.0 - p800math::exp(-dt / (EXP_ATT_TAU * Ta))); if (lv >= 1.0) { lv = 1; st = Decay; } }
         else { lv += dt / Ta; if (lv >= 1) { lv = 1; st = Decay; } }
         break;
     case Decay:
-        if (exp) { double un = under < 0 ? EXP_FALL_UNDER : under; double tg = S - un * (1.0 - S); lv = tg + (lv - tg) * std::exp(-dt / (EXP_FALL_TAU * Td)); if (lv <= S + 1e-4) { lv = S; st = Sustain; } }
+        if (exp) { double un = under < 0 ? EXP_FALL_UNDER : under; double tg = S - un * (1.0 - S); lv = tg + (lv - tg) * p800math::exp(-dt / (EXP_FALL_TAU * Td)); if (lv <= S + 1e-4) { lv = S; st = Sustain; } }
         else { lv -= dt / Td; if (lv <= S) { lv = S; st = Sustain; } }
         break;
     case Sustain: lv = S; break;
     case Release:
-        if (exp) { double un = under < 0 ? EXP_FALL_UNDER : under; double tg = -un; lv = tg + (lv - tg) * std::exp(-dt / (EXP_FALL_TAU * Tr)); if (lv <= 1e-4) { lv = 0; st = Idle; } }
+        if (exp) { double un = under < 0 ? EXP_FALL_UNDER : under; double tg = -un; lv = tg + (lv - tg) * p800math::exp(-dt / (EXP_FALL_TAU * Tr)); if (lv <= 1e-4) { lv = 0; st = Idle; } }
         else { lv -= dt / Tr; if (lv <= 0) { lv = 0; st = Idle; } }
         break;
     }
     return lv;
 }
 
+#ifdef PRO8_SP16
+double Env::tick(const Rates& rates) {
+    switch (st) {
+    case Idle:
+        lv = 0;
+        break;
+    case Attack:
+        if (rates.exponential) lv += (EXP_ATT_TARGET - lv) * rates.attack;
+        else lv += rates.attack;
+        if (lv >= 1.0) { lv = 1.0; st = Decay; }
+        break;
+    case Decay:
+        if (rates.exponential) {
+            const double target = rates.sustain - (under < 0 ? EXP_FALL_UNDER : under) * (1.0 - rates.sustain);
+            lv = target + (lv - target) * rates.decay;
+        } else {
+            lv -= rates.decay;
+        }
+        if (lv <= rates.sustain + (rates.exponential ? 1e-4 : 0.0)) {
+            lv = rates.sustain;
+            st = Sustain;
+        }
+        break;
+    case Sustain:
+        lv = rates.sustain;
+        break;
+    case Release:
+        if (rates.exponential) {
+            const double target = -(under < 0 ? EXP_FALL_UNDER : under);
+            lv = target + (lv - target) * rates.release;
+        } else {
+            lv -= rates.release;
+        }
+        if (lv <= (rates.exponential ? 1e-4 : 0.0)) { lv = 0; st = Idle; }
+        break;
+    }
+    return lv;
+}
+#endif
+
 Engine::Engine(double s) {
-    u_vint = VINTAGE; u_vx = VINTAGE_X; u_spread = OSC_SPREAD; u_tune = TUNE_C;   // user settings start from the calibration defaults
+#ifdef PRO8_SP16
+    mono_held.reserve(128);
+    uni_held.reserve(128);
+    arp_held.reserve(128);
+#endif
+    set_character(VINTAGE, VINTAGE_X, OSC_SPREAD);
+    u_tune = TUNE_C;
     set_sample_rate(s);
     std::mt19937 rng_x(4321);   // voices 9..64 draw from their own generator: the 8-voice random sequence stays as it was
     for (int i = 0; i < NV; ++i) { Voice& v = V[i]; auto& g = i < NV_HW ? rng : rng_x; v.a.ph = (uni(g) + 1) / 2; v.b.ph = (uni(g) + 1) / 2; v.fenv.start = 0.0; v.fenv.under = 0.0; v.aenv.start = AMP_ATT_START; }   // filter env: no attack start offset (poly-mod env takes)
     for (int i = 0; i < NV; ++i) V[i].rs = 0x9E3779B97F4A7C15ULL * (uint64_t)(i + 1);
 }
+#ifndef PRO8_SP16
 // ---- voice workers: the voices share no state inside a block, so they can run on several cores; the mix is summed in
 // voice order afterwards (bit-identical to one thread). Blocks with an arpeggio step, a knob glide or a voice steal run serially.
 struct Engine::Pool {
@@ -176,30 +228,64 @@ struct Engine::Pool {
 };
 Engine::~Engine() { delete pool_; }
 void Engine::set_threads(int n) { delete pool_; pool_ = nullptr; nthreads = n; }
+#else
+Engine::~Engine() = default;
+void Engine::set_threads(int) {}
+#endif
 
 void Engine::set_sample_rate(double s) {
-    for (auto& v : V) { v.m_inca = v.m_incb = v.m_hfa = v.m_hfb = v.m_gl = v.m_gq = v.m_ks = v.m_vc = Memo{}; v.m_warp = v.m_vint = Memo2{}; }   // memos depend on dt
+    for (auto& v : V) {
+        v.m_inca = v.m_incb = v.m_hfa = v.m_hfb = Memo{};
+        v.m_vint = Memo2{};
+#ifndef PRO8_SP16
+        v.m_gl = v.m_gq = v.m_ks = v.m_vc = Memo{};
+        v.m_warp = Memo2{};
+#endif
+    }
     out_sr = s; sr = 2.0 * s; dt = 1.0 / sr;   // everything runs at 2x, decimated by a linear-phase FIR at the output
+#ifdef PRO8_SP16
+    drift_a_step = p800math::exp(-128.0 * dt / DRIFT_TAU);
+    drift_b_step = DRIFT_C * std::sqrt(1 - drift_a_step * drift_a_step);
+    knob_step = 1.0 - p800math::exp(-16.0 * dt / 0.010);
+    cv_step = 1.0 - p800math::exp(-2 * PI * CV_RC_HZ * dt);
+    amp_step = ASLEW_TAU > 0 ? 1.0 - p800math::exp(-dt / ASLEW_TAU) : 0;
+    filter_step = 1.0 - p800math::exp(-dt / FSLEW_TAU);
+    mixer_step = 1.0 - p800math::exp(-2 * PI * MIX_HP_HZ * dt);
+    ring_g = p800math::tan(PI * VCA_RING_F * dt);
+    const double ringQ = 0.5 / VCA_RING_Q;
+    ring_width = 2 * ringQ + ring_g;
+    ring_divisor = 1 + 2 * ringQ * ring_g + ring_g * ring_g;
+    const double g = p800math::tan(PI * GB_C1_HZ * dt);
+    resonance_hp = g / (1 + g);
+    for (auto& voice : V) voice.filter = {};
+    controls_dirty = true;
+#endif
     {   // decimation FIR: Kaiser-windowed sinc, flat to ~0.46 out_sr
         const int N = DEC_TAPS; double fc = 0.46 * out_sr / sr, beta = 8.0, sum = 0;
         auto i0 = [](double x) { double s1 = 1, t = 1; for (int k = 1; k < 30; ++k) { t *= (x / (2 * k)) * (x / (2 * k)); s1 += t; } return s1; };
         for (int k = 0; k < N; ++k) {
             double m = k - (N - 1) / 2.0, r = 2.0 * k / (N - 1) - 1.0;
-            double sinc = m == 0 ? 2 * fc : std::sin(2 * PI * fc * m) / (PI * m);
+            double sinc = m == 0 ? 2 * fc : p800math::sin(2 * PI * fc * m) / (PI * m);
             dec_h[k] = sinc * i0(beta * std::sqrt(std::max(0.0, 1 - r * r))) / i0(beta); sum += dec_h[k];
         }
         for (int k = 0; k < N; ++k) dec_h[k] /= sum;
-        for (auto& v : dec_buf) v = 0; dec_pos = 0;
+        for (auto& v : dec_buf) v = 0;
+        dec_pos = 0;
     }
     {   // output stage of the unit (measured saw rolloff, every note): one-pole 14 kHz + two-pole 20 kHz Q 0.75 (bilinear)
-        double w1 = std::tan(PI * OUT_LP_HZ / sr); lp1_b = w1 / (1 + w1); lp1_a = (w1 - 1) / (w1 + 1);
-        double w = std::tan(PI * OUT_LP2_HZ / sr), q = OUT_LP2_Q, n0 = 1 + w / q + w * w;
+        double w1 = p800math::tan(PI * OUT_LP_HZ / sr); lp1_b = w1 / (1 + w1); lp1_a = (w1 - 1) / (w1 + 1);
+#ifdef PRO8_SP16
+        const double corner = std::min(OUT_LP2_HZ, 0.49 * sr);
+#else
+        const double corner = OUT_LP2_HZ;
+#endif
+        double w = p800math::tan(PI * corner / sr), q = OUT_LP2_Q, n0 = 1 + w / q + w * w;
         bq_b0 = w * w / n0; bq_b1 = 2 * bq_b0; bq_b2 = bq_b0; bq_a1 = 2 * (w * w - 1) / n0; bq_a2 = (1 - w / q + w * w) / n0;
     }
-    vca_c = 1.0 - std::exp(-dt / 0.000665);   // firmware part; with the 723 Hz S&H RC in series the rise stays as measured (~2 ms 10-90 %)
-    pw_cv_c = 1.0 - std::exp(-2 * PI * PW_CV_HZ * dt);
-    noise_c = 1.0 - std::exp(-2 * PI * NOISE_LP_HZ * dt);
-    { double c11 = 1.0 - std::exp(-2 * PI * 11000.0 * dt); noise_norm = 1.0 / std::sqrt(c11 / (2 - c11)); }   // level per Hz as calibrated (with the 11 kHz limit)
+    vca_c = 1.0 - p800math::exp(-dt / 0.000665);   // firmware part; with the 723 Hz S&H RC in series the rise stays as measured (~2 ms 10-90 %)
+    pw_cv_c = 1.0 - p800math::exp(-2 * PI * PW_CV_HZ * dt);
+    noise_c = 1.0 - p800math::exp(-2 * PI * NOISE_LP_HZ * dt);
+    { double c11 = 1.0 - p800math::exp(-2 * PI * 11000.0 * dt); noise_norm = 1.0 / std::sqrt(c11 / (2 - c11)); }   // level per Hz as calibrated (with the 11 kHz limit)
 }
 
 // knob -> pitch offset in cents for the oscillator frequency modes (0 Free, 1 Semi, 2 Oct, 3 FiHD -> Free)
@@ -215,6 +301,100 @@ static double freq_cents(int mode, double v) {
     return interp(FREE_CENTS, v) + FREE_OFFSET * interp(FREE_CORR, v);
 }
 
+#ifdef PRO8_SP16
+void Engine::update_controls() {
+    const auto attack = [](double x, int speed) {
+        return speed ? interp(ATT_T_SLOW, x, true) : interp(ATT_T_FAST, x, true);
+    };
+    const auto decay = [](double x, int speed) {
+        return speed ? interp(DEC_T_SLOW, x, true) : interp(DEC_T_FAST, x, true);
+    };
+    const auto release = [](double x, int speed) {
+        return speed ? interp(REL_T_SLOW, x, true) : interp(REL_T_FAST, x, true);
+    };
+    const auto envelope = [&](double ta, double td, double sustain, double tr, bool exponential) {
+        if (!exponential) return Env::Rates{dt / ta, dt / td, sustain, dt / tr, false};
+        return Env::Rates{1.0 - p800math::exp(-dt / (EXP_ATT_TAU * ta)),
+                          p800math::exp(-dt / (EXP_FALL_TAU * td)), sustain,
+                          p800math::exp(-dt / (EXP_FALL_TAU * tr)), true};
+    };
+    // A moving filter or oscillator knob should not recalculate envelope time curves.
+    const std::array ampInputs{P.ae_a, P.ae_d, P.ae_s, P.ae_r, double(P.ae_speed), double(P.ae_shape), dt};
+    if (ampInputs != controls.ampInputs) {
+        controls.ampInputs = ampInputs;
+        controls.ampRates = envelope(attack(P.ae_a, P.ae_speed), decay(P.ae_d, P.ae_speed),
+                                     interp(SUSTAIN, P.ae_s), release(P.ae_r, P.ae_speed), P.ae_shape);
+    }
+    const std::array filterInputs{P.fe_a, P.fe_d, P.fe_s, P.fe_r, double(P.fe_speed), double(P.fe_shape), dt};
+    if (filterInputs != controls.filterInputs) {
+        controls.filterInputs = filterInputs;
+        controls.filterReleaseTime = FENV_T * release(P.fe_r, P.fe_speed);
+        controls.filterRates = envelope(FENV_T * attack(P.fe_a, P.fe_speed), FENV_T * decay(P.fe_d, P.fe_speed),
+                                        P.fe_s / 65535.0, controls.filterReleaseTime, P.fe_shape);
+    }
+
+    const auto pitch = [](double knob, double mode) { return freq_cents(static_cast<int>(mode), knob); };
+    controls.pitchA = oscPitchA(P.freq_a, P.freqmode_a, pitch);
+    controls.pitchB = oscPitchB(P.freq_b, P.freqmode_b, pitch);
+    const double fine = P.fine_b - 32768.0;
+    controls.fineB = fine > 0 ? fine / 32767.0 * 25.5 : fine / 32768.0 * 22.0;
+    controls.mixA = mixer_gain(P.vol_a);
+    controls.mixB = mixer_gain(P.vol_b);
+    controls.resonance = interp(GB_RES_K, P.res);
+    controls.modDelay = interp(MOD_DELAY_S, P.mod_delay);
+    controls.pitchLfoA = (P.lfo_target & 1) && ((P.lfo_target & 8) || !(P.lfo_target & 24));
+    controls.pitchLfoB = (P.lfo_target & 1) && ((P.lfo_target & 16) || !(P.lfo_target & 24));
+    controls.filterLfo = (P.lfo_target & 2) != 0;
+    controls.pulseLfo = (P.lfo_target & 4) != 0;
+    static const double MW_AMT[] = {0.03, 0.125, 0.5, 1.0};
+    const double amount = std::min(65535.0, P.lfo_amt + P.lfo_at * pressure / 127.0 +
+                                            (P.mw_target == 0 ? wheel * MW_AMT[std::min<int>(P.mw_amt, 3)] * 65535.0 : 0.0));
+    controls.lfoCents = 0.5 * interp(LFO_PP_CENTS, amount);
+    controls.pwmAmount = amount / 65535.0;
+    controls.widthA = pw_edge(P.pw_a);
+    controls.widthB = pw_edge(P.pw_b);
+    if (!controls.pulseLfo) {
+        controls.widthA = std::clamp(controls.widthA, 0.02, 0.98);
+        controls.widthB = std::clamp(controls.widthB, 0.02, 0.98);
+    }
+    controls.ampVelocity = P.amp_vel / 65535.0;
+    controls.filterVelocity = P.filt_vel / 65535.0;
+    controls.filterEnv = (P.fenv_amt - 32768.0) / 4096.0 * 1.38;
+    controls.cutoff = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
+    const double ratio = controls.cutoff / GB_WARP_F;
+    controls.warp = std::min(0.95, ratio * ratio * ratio);
+    controls.cutoffLevel = p800math::pow(10.0, interp(CUTOFF_FLOOR_DB, P.cutoff) / 20.0);
+    controls.polyEnv = (P.pm_env - 32768.0) / 1000.0 * 182.0;
+    controls.polyPitch = P.pm_freq ? interp(PM_FREQ_AMT, P.pm_oscb) : 0.0;
+    controls.polyFilter = P.pm_filt ? p800math::pow(P.pm_oscb / 65535.0, 1.25) : 0.0;
+    controls.noiseLevel = P.noise ? NOISE_FULL * p800math::pow(10.0, interp(NOISE_DB, P.noise) / 20.0) : 0.0;
+    static const double KT[] = {0.0, 0.47, 0.945};
+    controls.keytrack = KT[std::min<int>(P.keytrk, 2)];
+    controls.keyReference = 24 + 12 * P.kbd_ref;
+    controls_dirty = false;
+}
+#endif
+
+void Engine::set_character(double vint, double vint_x, double spread) {
+#ifdef PRO8_SP16
+    if (vint != u_vint) {
+        for (int i = 0; i < NV_HW; ++i) {
+            if (vint > 0.0) {
+                character[i] = {p800math::pow(VOICE_CUTOFF[i], vint), vint * VOICE_CSLOPE[i],
+                                1.0 + vint * (VOICE_RES_K[i] - 1.0)};
+            } else {
+                character[i] = {};
+            }
+        }
+    }
+    tuningSpread = vint * spread;
+    driftSpread = 1.0 + 2.0 * vint_x;
+#endif
+    u_vint = vint;
+    u_vx = vint_x;
+    u_spread = spread;
+}
+
 void Engine::start_voice(int i, int note, int vel, double interval, bool from_zero) {
     Voice& v = V[i];
     double target = note + interval;
@@ -224,7 +404,11 @@ void Engine::start_voice(int i, int note, int vel, double interval, bool from_ze
         v.a.ph = (uni(rng) + 1) / 2; v.b.ph = (uni(rng) + 1) / 2;
     }
     v.note = note; v.vel = vel; v.gate = true; v.age = ++clock; v.interval = interval; v.t_on = 0;
-    if (u_vx > 0) { v.rja = u_vx * 3.0 * gauss(rng); v.rjb = u_vx * 3.0 * gauss(rng); v.rjf = std::exp(u_vx * 0.03 * gauss(rng)); }
+#ifdef PRO8_SP16
+    v.velocity = vel / 127.0;
+    v.velocityCurve = p800math::pow(v.velocity, 1.15);
+#endif
+    if (u_vx > 0) { v.rja = u_vx * 3.0 * gauss(rng); v.rjb = u_vx * 3.0 * gauss(rng); v.rjf = p800math::exp(u_vx * 0.03 * gauss(rng)); }
     else { v.rja = v.rjb = 0; v.rjf = 1; }
     v.pitch_target = target; last_pitch = target;
     double T = interp(GLIDE_T, P.glide);
@@ -247,11 +431,23 @@ double Engine::arp_step_len() const {
 void Engine::arp_step() {
     if (arp_note >= 0) { int n = arp_note; arp_note = -1; for (auto& v : V) if (v.gate && v.note == n) { v.gate = false; v.aenv.gate_off(); v.fenv.gate_off(); } }
     if (arp_held.empty()) return;
+#ifdef PRO8_SP16
+    std::array<int, 128> base;
+    std::array<int, 3 * 128> order;
+    const auto end = std::copy(arp_held.begin(), arp_held.end(), base.begin());
+    if (arp_mode != 6) std::sort(base.begin(), end);
+    int N = 0;
+    for (int o = 0; o < arp_oct; ++o)
+        for (auto it = base.begin(); it != end; ++it)
+            if (*it + 12 * o <= 127) order[N++] = *it + 12 * o;
+#else
     std::vector<int> base = arp_held;
     if (arp_mode != 6) std::sort(base.begin(), base.end());
     std::vector<int> order;
     for (int o = 0; o < arp_oct; ++o) for (int n : base) if (n + 12 * o <= 127) order.push_back(n + 12 * o);
-    int N = (int)order.size(), idx = 0;
+    int N = (int)order.size();
+#endif
+    int idx = 0;
     if (arp_mode == 2) idx = N - 1 - (arp_pos % N);
     else if (arp_mode == 3) { int L = std::max(1, 2 * N - 2); int k = arp_pos % L; idx = k < N ? k : L - k; }        // up/down, ends once
     else if (arp_mode == 4) { int L = 2 * N; int k = arp_pos % L; idx = k < N ? k : L - 1 - k; }                    // up then down, ends twice
@@ -267,6 +463,9 @@ void Engine::note_on(int n, int vel) {
     if (vel == 0) { note_off(n); return; }
     keys[n & 127] = true;
     if (arp_mode) {
+#ifdef PRO8_SP16
+        if (std::find(arp_held.begin(), arp_held.end(), n) != arp_held.end()) return;
+#endif
         if (arp_held.empty()) { arp_pos = 0; arp_t = 0; arp_stepno = 0; arp_vel = vel; arp_held.push_back(n); arp_step(); arp_off_t = arp_gate * arp_step_len(); }
         else arp_held.push_back(n);
         return;
@@ -359,7 +558,62 @@ void Engine::all_notes_off() {
     for (auto& v : V) { v.gate = false; v.pend_note = -1; v.aenv.gate_off(); v.fenv.gate_off(); }
     for (auto& k : keys) k = false;
     uni_held.clear(); mono_held.clear();
+#ifdef PRO8_SP16
+    arp_held.clear(); arp_note = -1; arp_off_t = -1;
+#endif
 }
+#ifdef PRO8_SP16
+void Engine::choke(int key) {
+    if (key < 0) {
+        all_notes_off();
+    } else {
+        const bool pedal = sustain_pedal;
+        sustain_pedal = false;
+        if (arp_held.size() == 1 && arp_held.front() == key && arp_note >= 0)
+            for (auto& v : V)
+                if (v.note == arp_note) v.note = key;
+        note_off(key);
+        sustain_pedal = pedal;
+    }
+    for (int i = 0; i < pool(); ++i) {
+        auto& v = V[i];
+        if (key >= 0 && v.note != key && v.pend_note != key) continue;
+        const auto noise = v.rs;
+        v = Voice{};
+        v.rs = noise;
+        v.fenv.start = 0.0;
+        v.fenv.under = 0.0;
+        v.aenv.start = AMP_ATT_START;
+    }
+}
+
+bool Engine::sounding(int key) const {
+    for (int i = 0; i < pool(); ++i) {
+        const auto& v = V[i];
+        if ((key < 0 || key == v.note || key == v.pend_note) &&
+            (v.gate || v.aenv.st != Env::Idle || v.steal > 0 || v.cv_as >= 1e-6 ||
+             std::fabs(v.rbp) + std::fabs(v.rlp) >= 1e-6)) return true;
+    }
+    return false;
+}
+
+void Engine::reset_runtime() {
+    choke(-1);
+    sustain_pedal = false;
+    bend = wheel = pressure = tuning_expression = 0;
+    lfo_ph = lfo_rand = lfo_noise = vib_ph = lfo_pw_sm = 0;
+    last_pitch = -1;
+    rr = 0; clock = 0; control_frame = 0;
+    hp_x = hp_y = lp1_x = lp1_y = bq_z1 = bq_z2 = 0;
+    std::fill(std::begin(dec_buf), std::end(dec_buf), 0.0);
+    dec_pos = 0;
+    rng.seed(12345);
+    for (int i = 0; i < pool(); ++i) V[i].rs = 0x9E3779B97F4A7C15ULL * uint64_t(i + 1);
+    gauss.reset();
+    P = Pt; glide_p = false; controls_dirty = true;
+    transport_start();
+}
+#endif
 void Engine::change_arp_mode(int m) {
     if ((m != 0) == (arp_mode != 0)) { arp_mode = m; return; }   // only the pattern changed
     // switching on: the voices of the held keys stop and the keys become the arpeggio; switching off: the arpeggio stops
@@ -389,33 +643,50 @@ void Engine::midi(uint8_t st, uint8_t d1, uint8_t d2) {
     case 0x90: note_on(d1, d2); break;
     case 0x80: note_off(d1); break;
     case 0xE0: bend = ((d2 << 7 | d1) - 8192) / 8192.0; break;
-    case 0xD0: pressure = d1; break;
+    case 0xD0:
+#ifdef PRO8_SP16
+        controls_dirty |= pressure != d1;
+#endif
+        pressure = d1;
+        break;
     case 0xB0:
-        if (d1 == 1) wheel = d2 / 127.0;
+        if (d1 == 1) {
+            const double next = d2 / 127.0;
+#ifdef PRO8_SP16
+            controls_dirty |= wheel != next;
+#endif
+            wheel = next;
+        }
         else if (d1 == 64) { bool down = d2 >= 64; bool was = sustain_pedal; sustain_pedal = down; if (was && !down) sustain_release(); }
         else if (d1 == 123 || d1 == 120) all_notes_off();
         break;
     }
 }
 
-double Engine::osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, double duty, double sqr_amp, bool& wrapped, double& wrap_frac) {
+double Engine::osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, double duty, double* wrapFraction) {
     double p = o.ph, y = 0;
     if (saw) y += (1.0 - 2.0 * p) + polyblep(p, inc);                                 // jump +2 at the wrap
     double fhz = inc / dt;   // wave shapers lag the core slightly (fixed time -> phase grows with pitch; m_osc_combo)
     if (tri) { double q = wrap01(p - TRI_DLY * fhz), r = 0.5 + tri_skew(fhz); y += TRI_AMP * (q < r ? 1.0 - 2.0 * q / r : -1.0 + 2.0 * (q - r) / (1.0 - r)); }
-    if (sqr) { double q = wrap01(p - SQR_DLY * fhz), e = std::min(0.98, duty + EDGE_DLY * fhz); y += sqr_amp * ((q < e ? -1.0 : 1.0) - polyblep(q, inc) + polyblep(wrap01(q - e), inc)); }   // rising edge comes EDGE_DLY late (pulse narrows at high notes)
-    o.out = y;
-    o.ph += inc; wrapped = false;
-    if (o.ph >= 1.0) { o.ph -= 1.0; wrapped = true; wrap_frac = o.ph / inc; }
+    if (sqr) { double q = wrap01(p - SQR_DLY * fhz), e = std::min(0.98, duty + EDGE_DLY * fhz); y += SQR_AMP * ((q < e ? -1.0 : 1.0) - polyblep(q, inc) + polyblep(wrap01(q - e), inc)); }   // rising edge comes EDGE_DLY late (pulse narrows at high notes)
+    o.ph += inc;
+    if (o.ph >= 1.0) {
+        o.ph -= 1.0;
+        if (wrapFraction) *wrapFraction = o.ph / inc;
+    }
     return y;
 }
 
 double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib, double lfo_pw) {
-    if (v.aenv.st == Env::Idle && !v.gate && v.steal <= 0 && std::fabs(v.rbp) + std::fabs(v.rlp) < 1e-6 && v.cv_as < 1e-6) {
+    if (v.audio_idle()) {
         // silent voice: the filter envelope keeps running (a longer filter release must finish, as on the unit)
         if (v.fenv.st != Env::Idle) {
+#ifdef PRO8_SP16
+            v.fenv.tick(dt, 1, 1, 0, controls.filterReleaseTime, P.fe_shape);
+#else
             double tr0 = v.mc_tr0(P.fe_r + 1e6 * P.fe_speed, [&](double) { return P.fe_speed ? interp(REL_T_SLOW, P.fe_r, true) : interp(REL_T_FAST, P.fe_r, true); });
             v.fenv.tick(dt, 1, 1, 0, FENV_T * tr0, P.fe_shape);
+#endif
         }
         return 0.0;
     }
@@ -434,126 +705,226 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     }
     // envelopes
     // envelope times from the patch: the same for every voice, recomputed only when a knob moves (exact memos)
+#ifdef PRO8_SP16
+    if (v.cachedPitch != v.pitch) {
+        v.cachedPitch = v.pitch;
+        v.pitchCents = (v.pitch - 69.0) * 100.0;
+        const auto deviation = [&](int oscillator) {
+            const auto* d = OSC_DEV[oscillator][i % NV_HW];
+            if (v.pitch <= 69)
+                return d[0] + (d[1] - d[0]) * std::clamp((v.pitch - 33) / 36.0, 0.0, 1.0);
+            return d[1] + (d[2] - d[1]) * std::clamp((v.pitch - 69) / 24.0, 0.0, 1.0);
+        };
+        v.oscDeviationA = deviation(0);
+        v.oscDeviationB = deviation(1);
+        v.pitchCorrection = interp(PITCH_DEV, v.pitch);
+    }
+    double ae = std::max(0.0, v.aenv.tick(controls.ampRates));
+#else
     auto TA = [&](Memo& m, double x, int speed) { return m(x + 1e6 * speed, [&](double) { return speed ? interp(ATT_T_SLOW, x, true) : interp(ATT_T_FAST, x, true); }); };
     auto TD = [&](Memo& m, double x, int speed) { return m(x + 1e6 * speed, [&](double) { return speed ? interp(DEC_T_SLOW, x, true) : interp(DEC_T_FAST, x, true); }); };
     auto TR = [&](Memo& m, double x, int speed) { return m(x + 1e6 * speed, [&](double) { return speed ? interp(REL_T_SLOW, x, true) : interp(REL_T_FAST, x, true); }); };
     double ae = std::max(0.0, v.aenv.tick(dt, TA(v.mc_ta, P.ae_a, P.ae_speed), TD(v.mc_td, P.ae_d, P.ae_speed), v.mc_sus(P.ae_s, [](double x) { return interp(SUSTAIN, x); }), TR(v.mc_tr, P.ae_r, P.ae_speed), P.ae_shape));
-    v.vca_sm += (ae - v.vca_sm) * vca_c; v.cv_amp += (v.vca_sm - v.cv_amp) * (1.0 - std::exp(-2 * PI * CV_RC_HZ * dt)); ae = v.cv_amp;
-    if (ASLEW_TAU > 0) { double d = ae - v.cv_as; v.cv_as += d * (1.0 - std::exp(-dt / ASLEW_TAU)); d = ae - v.cv_as;
+#endif
+#ifdef PRO8_SP16
+    const double cvRate = cv_step, ampRate = amp_step;
+#else
+    const double cvRate = 1.0 - p800math::exp(-2 * PI * CV_RC_HZ * dt);
+    const double ampRate = ASLEW_TAU > 0 ? 1.0 - p800math::exp(-dt / ASLEW_TAU) : 0;
+#endif
+    v.vca_sm += (ae - v.vca_sm) * vca_c; v.cv_amp += (v.vca_sm - v.cv_amp) * cvRate; ae = v.cv_amp;
+    if (ASLEW_TAU > 0) { double d = ae - v.cv_as; v.cv_as += d * ampRate; d = ae - v.cv_as;
         if (d > ASLEW_V) v.cv_as = ae - ASLEW_V; else if (d < -ASLEW_V) v.cv_as = ae + ASLEW_V; ae = std::max(0.0, v.cv_as); }   // + AMP CV S&H RC   // VCA control smoothing (HW attack 0: 10->90 % in ~2 ms, no clicks)
     if (VCA_RING_K != 0) {   // VCA CV rings slightly after fast moves (m_env_full: dip + bump -35..-50 dB after decay/release, ~0.7 s period); clamped at 0
-        double g = std::tan(PI * VCA_RING_F * dt), R = 0.5 / VCA_RING_Q;
+#ifdef PRO8_SP16
+        const double g = ring_g;
+        double hp = (ae - ring_width * v.rbp - v.rlp) / ring_divisor;
+        double b = g * hp + v.rbp, l = g * b + v.rlp;
+#else
+        const double g = p800math::tan(PI * VCA_RING_F * dt);
+        const double R = 0.5 / VCA_RING_Q;
         double hp = (ae - (2 * R + g) * v.rbp - v.rlp) / (1 + 2 * R * g + g * g), b = g * hp + v.rbp, l = g * b + v.rlp;
+#endif
         v.rbp = g * hp + b; v.rlp = g * b + l;
         if (std::fabs(v.rbp) + std::fabs(v.rlp - ae) < 1e-7) { v.rbp = 0; v.rlp = ae; }
         if (v.aenv.st != Env::Attack) ae = std::max(0.0, ae + VCA_RING_K * b);   // only after falls (where it was measured); on a slow attack it clamped the VCA shut for the first ~50 ms
         if (v.aenv.st == Env::Idle && !v.gate && std::fabs(v.rbp) < 1e-6) { v.rbp = 0; v.rlp = 0; }
     }
+#ifdef PRO8_SP16
+    const double fe = std::max(0.0, v.fenv.tick(controls.filterRates));
+    const double md = controls.modDelay;
+    const double mdf = md <= 0.0 ? 1.0 : v.t_on < md ? 0.0 : std::min(1.0, (v.t_on - md) / (0.43 * md));
+    const double lfo_c = controls.pitchLfoA || controls.pitchLfoB || controls.filterLfo
+        ? controls.lfoCents * (P.lfo_shape == 4 ? lnoise : lfo) * mdf : 0.0;
+    double common = v.pitchCents + vib + u_tune;
+#else
     double fe = std::max(0.0, v.fenv.tick(dt, FENV_T * TA(v.mc_fta, P.fe_a, P.fe_speed), FENV_T * TD(v.mc_ftd, P.fe_d, P.fe_speed), P.fe_s / 65535.0, FENV_T * TR(v.mc_ftr, P.fe_r, P.fe_speed), P.fe_shape));   // filter env sustain is linear (A-05 pitch check)
+    const double md = v.mc_md(P.mod_delay, [](double x) { return interp(MOD_DELAY_S, x); });
     // modulation depth with mod delay
-    double md = v.mc_md(P.mod_delay, [](double x) { return interp(MOD_DELAY_S, x); }), mdf = 1.0;
+    double mdf = 1.0;
     if (md > 0) mdf = v.t_on < md ? 0.0 : std::min(1.0, (v.t_on - md) / (0.43 * md));
     static const double MW_AMT[4] = {0.03, 0.125, 0.5, 1.0};   // wheel -> LFO amount ranges (measured 0, 1, 3; 2 assumed)
     double lamt = std::min(65535.0, P.lfo_amt + P.lfo_at * pressure / 127.0 + (P.mw_target == 0 ? wheel * MW_AMT[std::min<int>(P.mw_amt, 3)] * 65535.0 : 0.0));
     double lfo_c = 0.5 * v.mc_lpp(lamt, [](double x) { return interp(LFO_PP_CENTS, x); }) * (P.lfo_shape == 4 ? lnoise : lfo) * mdf;  // cents
     // pitch (cents relative to A440 grid)
     double common = (v.pitch - 69.0) * 100.0 + vib + u_tune;
+#endif
     // base tuning: A440, exact octaves (the unit's own scale error - sharp bass, flat top - is calibration state, not emulated)
     if (P.bend_target == 1) common += bend * (P.pitch_range / 2048.0) * 100.0;
+#ifdef PRO8_SP16
+    common += tuning_expression;
+#endif
     if (P.unison) {
         double dm = P.detune * 127.0 / 65535.0;   // detune knob in MIDI steps
         int us = v.uslot >= 0 ? v.uslot : i % NV_HW;
         common += DETUNE_SLOPE[us] * dm + DETUNE_OFS[us] * std::min(1.0, dm / 8.0);
     }
     // PWM by LFO
-    double pwl = (P.lfo_target & 4) ? lfo_pw * mdf * (lamt / 65535.0) * 0.42 : 0.0;   // measured: +-0.054 / 0.21 / 0.41 duty; shared PW CV smoothed (~14 Hz)
+#ifdef PRO8_SP16
+    double da = controls.widthA, db = controls.widthB;
+    if (controls.pulseLfo) {
+        const double pwl = lfo_pw * mdf * controls.pwmAmount * 0.42;
+        da = std::clamp(da + pwl, 0.02, 0.98);
+        db = std::clamp(db + pwl, 0.02, 0.98);
+    }
+    double ca = common + A_DETUNE + controls.pitchA + (controls.pitchLfoA ? lfo_c : 0.0);
+    double cb = common + controls.pitchB + (controls.pitchLfoB ? lfo_c : 0.0);
+    cb += controls.fineB;
+#else
+    double pwl = (P.lfo_target & 4) ? lfo_pw * mdf * (lamt / 65535.0) * 0.42 : 0.0;
     double da = std::clamp(pw_edge(P.pw_a) + pwl, 0.02, 0.98), db = std::clamp(pw_edge(P.pw_b) + pwl, 0.02, 0.98);
     bool lf = P.lfo_target & 1, la = P.lfo_target & 8, lb = P.lfo_target & 16;
     if (lf && !la && !lb) la = lb = true;
     double ca = common + A_DETUNE + v.mc_fca(P.freq_a + 1e6 * P.freqmode_a, [&](double) { return freq_cents(P.freqmode_a, P.freq_a); }) + ((lf && la) ? lfo_c : 0);
     double cb = common + v.mc_fcb(P.freq_b + 1e6 * P.freqmode_b, [&](double) { return freq_cents(P.freqmode_b, P.freq_b); }) + ((lf && lb) ? lfo_c : 0);
     double fb = P.fine_b - 32768.0; cb += fb > 0 ? fb / 32767.0 * 25.5 : fb / 32768.0 * 22.0;
+#endif
     if (u_vint > 0) {   // each oscillator's own tuning (measured) + slow drift (Ornstein-Uhlenbeck, ~0.25 c, minutes)
+#ifdef PRO8_SP16
+        ca += tuningSpread * (v.oscDeviationA + driftSpread * v.drift_a) + v.rja;
+        cb += tuningSpread * (v.oscDeviationB + driftSpread * v.drift_b) + v.rjb;
+#else
         auto dev = [&](int k) { const double* d = OSC_DEV[k][i % NV_HW]; double n = v.pitch;
             return n <= 69 ? d[0] + (d[1] - d[0]) * std::clamp((n - 33) / 36.0, 0.0, 1.0) : d[1] + (d[2] - d[1]) * std::clamp((n - 69) / 24.0, 0.0, 1.0); };
+        const double devA = dev(0), devB = dev(1);
         double dx = 1.0 + 2.0 * u_vx;
-        ca += u_vint * u_spread * (dev(0) + dx * v.drift_a) + v.rja; cb += u_vint * u_spread * (dev(1) + dx * v.drift_b) + v.rjb;
+        ca += u_vint * u_spread * (devA + dx * v.drift_a) + v.rja; cb += u_vint * u_spread * (devB + dx * v.drift_b) + v.rjb;
+#endif
     }
-    double fvel_pm = 1.0 - (P.filt_vel / 65535.0) * (1.0 - v.vel / 127.0);
-    if (P.pm_freq) ca += (P.pm_env - 32768.0) / 1000.0 * 182.0 * fe * fvel_pm;          // filter env -> freq A: firmware (DAC CV)
+#ifdef PRO8_SP16
+    const double fvel = 1.0 - controls.filterVelocity * (1.0 - v.velocity);
+    if (P.pm_freq) ca += controls.polyEnv * fe * fvel;
+#else
+    const double fvel = 1.0 - (P.filt_vel / 65535.0) * (1.0 - v.vel / 127.0);
+    if (P.pm_freq) ca += (P.pm_env - 32768.0) / 1000.0 * 182.0 * fe * fvel;          // filter env -> freq A: firmware (DAC CV)
+#endif
     {   // pitch CVs leave the DAC through the S&H RC (723 Hz)
-        const double kc = 1.0 - std::exp(-2 * PI * CV_RC_HZ * dt);
+        const double kc = cvRate;
         if (!v.cv_ok) { v.cv_a = ca; v.cv_b = cb; }
         v.cv_a += kc * (ca - v.cv_a); v.cv_b += kc * (cb - v.cv_b); ca = v.cv_a; cb = v.cv_b;
     }
-    if (P.pm_freq) ca += 1200.0 * pm_src(P, v.b.ph, db, PMA_DC, PMA_AC, PMA_SQ) * interp(PM_FREQ_AMT, P.pm_oscb);   // osc B -> FM: poly-mod OTA (audio)
+    if (P.pm_freq) {
+#ifdef PRO8_SP16
+        const double amount = controls.polyPitch;
+#else
+        const double amount = interp(PM_FREQ_AMT, P.pm_oscb);
+#endif
+        ca += 1200.0 * pm_src(P, v.b.ph, db, PMA_DC, PMA_AC, PMA_SQ) * amount;
+    }
     // VCO range floor (~27.5 Hz on the unit: poly-mod env / free mode cannot go lower)
-    double inc_a = std::clamp(440.0 * v.m_inca(ca, [](double c) { return std::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt,
-           inc_b = std::clamp(440.0 * v.m_incb(cb, [](double c) { return std::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt;
-    bool wa, wb; double fa, fbw;
-    double ob = osc_sample(v.b, inc_b, P.saw_b, P.tri_b, P.sqr_b, db, SQR_AMP, wb, fbw);
+    double inc_a = std::clamp(440.0 * v.m_inca(ca, [](double c) { return p800math::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt,
+           inc_b = std::clamp(440.0 * v.m_incb(cb, [](double c) { return p800math::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt;
+    double fbw = -1.0;
+    double ob = osc_sample(v.b, inc_b, P.saw_b, P.tri_b, P.sqr_b, db, P.sync ? &fbw : nullptr);
     // osc A naked waveform at an arbitrary phase (negative = just after a sync reset: the ramp overshoots)
-    const double skA = tri_skew(inc_a / dt);
     auto wave_a = [&](double p) {
         double y = 0;
-        if (p < 0) { if (P.saw_a) y += 1.0 - 2.0 * p; if (P.tri_a) y += TRI_AMP * (1.0 - 2.0 * p / (0.5 + skA)); if (P.sqr_a) y += -SQR_AMP; return y; }
+        if (p < 0) {
+            if (P.saw_a) y += 1.0 - 2.0 * p;
+            if (P.tri_a) y += TRI_AMP * (1.0 - 2.0 * p / (0.5 + tri_skew(inc_a / dt)));
+            if (P.sqr_a) y += -SQR_AMP;
+            return y;
+        }
         if (P.saw_a) y += 1.0 - 2.0 * p;
-        if (P.tri_a) { double r = 0.5 + skA; y += TRI_AMP * (p < r ? 1.0 - 2.0 * p / r : -1.0 + 2.0 * (p - r) / (1.0 - r)); }
+        if (P.tri_a) { double r = 0.5 + tri_skew(inc_a / dt); y += TRI_AMP * (p < r ? 1.0 - 2.0 * p / r : -1.0 + 2.0 * (p - r) / (1.0 - r)); }
         if (P.sqr_a) y += SQR_AMP * (p < da ? -1.0 : 1.0);
         return y;
     };
     double oa;
-    if (v.a.ph < 0) { oa = wave_a(v.a.ph); v.a.out = oa; v.a.ph += inc_a; }
-    else oa = osc_sample(v.a, inc_a, P.saw_a, P.tri_a, P.sqr_a, da, SQR_AMP, wa, fa);
+    if (v.a.ph < 0) { oa = wave_a(v.a.ph); v.a.ph += inc_a; }
+    else oa = osc_sample(v.a, inc_a, P.saw_a, P.tri_a, P.sqr_a, da);
     // osc A goes out one sample late so a sync reset can be band-limited on both sides (polyBLEP residuals)
     double oa_out = v.a_prev;
-    if (P.sync && wb) {
+    if (fbw >= 0.0) {
         double t = std::clamp(fbw, 0.0, 1.0);                        // samples since B wrapped
         v.a.ph = -(SYNC_TIME > 0 ? SYNC_TIME * inc_a / dt : SYNC_DELTA) + t * inc_a;
         double nv = wave_a(v.a.ph), J = nv - oa;                      // jump at the reset
         oa_out += J * t * t * 0.5;                                    // residual before the step
         v.a_prev = nv - J * (1 - t) * (1 - t) * 0.5;                  // residual after the step
-        v.a.out = nv;
         if (SYNC_TAU > 0) v.sync_res -= J;                             // finite reset: the jump decays in like an RC discharge
     } else v.a_prev = oa;
-    if (SYNC_TAU > 0) { oa_out += v.sync_res; v.sync_res *= std::exp(-dt / SYNC_TAU); }
+    if (SYNC_TAU > 0) { oa_out += v.sync_res; v.sync_res *= p800math::exp(-dt / SYNC_TAU); }
     oa = oa_out;
     // VCO high-pitch rolloff: above ~C5 the oscillators lose their top end (m_osc_combo / m_osc_full C6-C7)
     if (OSC_HF_SLOPE > 0) {
-        auto hf = [&](double inc) { double fc = OSC_HF_FC * std::exp2(-std::max(0.0, std::log2(inc / dt / 523.25)) * OSC_HF_SLOPE);
-                                    return 1.0 - std::exp(-2 * PI * std::min(fc, 0.45 * sr) * dt); };
+        auto hf = [&](double inc) { double fc = OSC_HF_FC * p800math::exp2(-std::max(0.0, p800math::log2(inc / dt / 523.25)) * OSC_HF_SLOPE);
+                                    return 1.0 - p800math::exp(-2 * PI * std::min(fc, 0.45 * sr) * dt); };
         double ga = v.m_hfa(inc_a, hf), gb = v.m_hfb(inc_b, hf);
         v.hfa += ga * (oa - v.hfa); v.hfb += gb * (ob - v.hfb); oa = v.hfa; ob = v.hfb;
     }
     {   // per-VCO coupling capacitor and level-OTA input
-        const double kh = 1.0 - std::exp(-2 * PI * MIX_HP_HZ * dt);
+#ifdef PRO8_SP16
+        const double kh = mixer_step;
+#else
+        const double kh = 1.0 - p800math::exp(-2 * PI * MIX_HP_HZ * dt);
+#endif
         v.mx_a += kh * (oa - v.mx_a); oa -= v.mx_a; v.mx_b += kh * (ob - v.mx_b); ob -= v.mx_b;
         if (MIX_OTA_K > 0) { oa = ftanh(MIX_OTA_K * oa) / MIX_OTA_K; ob = ftanh(MIX_OTA_K * ob) / MIX_OTA_K; }
     }
+#ifdef PRO8_SP16
+    double x = controls.mixA * oa + controls.mixB * ob;
+#else
     double x = mixer_gain(P.vol_a) * oa + mixer_gain(P.vol_b) * ob;
+#endif
     if (P.noise) {   // band-limited white noise (HW: flat to 4 kHz, -4.5 dB at 16 kHz) -> one-pole at 11 kHz, rms kept
         v.nz += noise_c * (v.rnd() - v.nz);
-        x += NOISE_FULL * v.mc_ndb(P.noise, [](double n) { return std::pow(10.0, interp(NOISE_DB, n) / 20.0); }) * v.nz * noise_norm;
+#ifdef PRO8_SP16
+        x += controls.noiseLevel * v.nz * noise_norm;
+#else
+        x += NOISE_FULL * v.mc_ndb(P.noise, [](double n) { return p800math::pow(10.0, interp(NOISE_DB, n) / 20.0); }) * v.nz * noise_norm;
+#endif
     }
     x += CIRCUIT_NOISE * v.rnd();
     x += VOICE_NOISE * v.rnd();   // VCO/mixer hiss heard while the VCA is open (m_osc_full: ~-83 dB/bin at 2-12 kHz on the open triangle)
-    x *= v.mc_cfl(P.cutoff, [](double c) { return std::pow(10.0, interp(CUTOFF_FLOOR_DB, c) / 20.0); });
-
     // cutoff
-    double fvel = 1.0 - (P.filt_vel / 65535.0) * (1.0 - v.vel / 127.0);
+#ifdef PRO8_SP16
+    x *= controls.cutoffLevel;
+    double oct = controls.filterEnv * fe * fvel;
+    if (controls.keytrack != 0.0) {
+        oct += controls.keytrack * (v.pitch - controls.keyReference) / 12.0;
+        oct -= controls.keytrack * v.pitchCorrection / 1200.0;
+    }
+#else
+    x *= v.mc_cfl(P.cutoff, [](double c) { return p800math::pow(10.0, interp(CUTOFF_FLOOR_DB, c) / 20.0); });
     double oct = (P.fenv_amt - 32768.0) / 4096.0 * 1.38 * fe * fvel;
     static const double KT[3] = {0.0, 0.47, 0.945};
     oct += KT[std::min<int>(P.keytrk, 2)] * (v.pitch - (24 + 12 * P.kbd_ref)) / 12.0;
     // the VCOs are retuned to A440 (the unit's scale error PITCH_DEV removed); the keytracked filter moves with them so the
     // filter tone keeps its relation to the note's harmonics (self-oscillating patches lock like on the unit, A-59)
     oct -= KT[std::min<int>(P.keytrk, 2)] * interp(PITCH_DEV, v.pitch) / 1200.0;
+#endif
     if (P.lfo_target & 2) oct += 4.5 * lfo_c / 1200.0;        // measured: filter swing = 4.3x the pitch swing (m_lfo_dest)
     if (P.bend_target == 2) oct += bend * (P.pitch_range / 2048.0) / 12.0 * 0.93;
     oct += 0.047 * pressure * (P.vcf_at / 32768.0);
     {   // filter CV (knob + env + keytrack + LFO + bend + AT, all from the DAC): S&H RC, then FSLEW (RC 15 ms; big steps pass
         // through the diodes, the output trails the input by the diode drop), then FSUM adds the audio-rate poly-mod
         double cvf = oct;   // the knob part is constant per patch; only the summed modulation needs the RC/slew
-        const double kc = 1.0 - std::exp(-2 * PI * CV_RC_HZ * dt), ks = 1.0 - std::exp(-dt / FSLEW_TAU);
+#ifdef PRO8_SP16
+        const double ks = filter_step;
+#else
+        const double ks = 1.0 - p800math::exp(-dt / FSLEW_TAU);
+#endif
+        const double kc = cvRate;
         if (!v.cv_ok) { v.cv_f = cvf; v.cv_fs = cvf; }
         v.cv_f += kc * (cvf - v.cv_f);
         double d = v.cv_f - v.cv_fs; v.cv_fs += ks * d;
@@ -561,38 +932,87 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         oct = v.cv_fs;
         v.cv_ok = true;
     }
-    if (P.pm_filt) oct += pm_src(P, v.b.ph, db, PMF_DC, PMF_AC, PMF_SQ) * std::pow(P.pm_oscb / 65535.0, 1.25);
+    if (P.pm_filt) {
+#ifdef PRO8_SP16
+        const double depth = controls.polyFilter;
+#else
+        const double depth = p800math::pow(P.pm_oscb / 65535.0, 1.25);
+#endif
+        oct += pm_src(P, v.b.ph, db, PMF_DC, PMF_AC, PMF_SQ) * depth;
+    }
     // ---- V3320 (grey-box, docs/GREYBOX_PLAN.md): 4 inverting OTA-C poles; resonance OTA fed from OUT4 (92k) against OUT2 (74k)
     // through C1 2.2 uF (QCOMP: the bass rises ~3 dB at the self-oscillation threshold instead of falling); oscillation at
     // 0.402 wc with loop gain 1.35. Mapping layer: wc from the measured peak table (peak = 0.402 wc), loop gain from the
     // resonance knob (linear, fit on m_filter_full), per-voice spreads as measured.
     // knob -> pole frequency as measured (GB_FC_RAW, compression included); the summed CV (env, keytrack, LFO ...) acts in the
     // uncompressed domain: unwarp the knob value, add the octaves, warp back
+#ifdef PRO8_SP16
+    const double wk = controls.cutoff;
+    // The calibration uses a cubic warp. Combining the unwarp and rewarp
+    // removes their shared gain and leaves one cube root of a positive value.
+    double wc = oct == 0.0 ? wk : v.warpedCutoff(oct, wk, [&](double shift, double frequency) {
+        const double r = controls.warp;
+        const double pitchScale = p800math::exp2(shift);
+        return frequency * pitchScale /
+            p800math::exp2(p800math::log2(1.0 - r + r * pitchScale * pitchScale * pitchScale) / 3.0);
+    });
+#else
     double wk = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
     double wc;
     if (GB_WARP_F < 1e8) {
         // relative form: the knob value itself is never altered (also above the compression corner), only the modulation bends
-        double r = std::min(0.95, std::pow(wk / GB_WARP_F, GB_WARP_N));
-        double wl0 = wk / std::pow(1.0 - r, 1.0 / GB_WARP_N), wl = wl0 * std::exp2(oct);
-        auto warp = [](double w) { return w / std::pow(1.0 + std::pow(w / GB_WARP_F, GB_WARP_N), 1.0 / GB_WARP_N); };
+        double r = std::min(0.95, p800math::pow(wk / GB_WARP_F, GB_WARP_N));
+        double wl0 = wk / p800math::pow(1.0 - r, 1.0 / GB_WARP_N), wl = wl0 * p800math::exp2(oct);
+        auto warp = [](double w) { return w / p800math::pow(1.0 + p800math::pow(w / GB_WARP_F, GB_WARP_N), 1.0 / GB_WARP_N); };
         wc = oct == 0.0 ? wk : wk * warp(wl) / warp(wl0);
-    } else wc = wk * std::exp2(oct);
+    } else wc = wk * p800math::exp2(oct);
+#endif
     if (u_vx > 0) wc *= v.rjf;
-    if (u_vint > 0) wc *= v.m_vint(wc, u_vint, [&](double w, double vt) { return std::pow(VOICE_CUTOFF[i % NV_HW], vt) * std::exp2(vt * VOICE_CSLOPE[i % NV_HW] * std::log2(std::max(w, 1.0) / 1000.0)); });   // u_vint 0..1 scales the traits   // per-voice V/oct offset + scale
+#ifdef PRO8_SP16
+    const auto& voiceCharacter = character[i];
+    if (u_vint > 0)
+        wc *= v.m_vint(wc, u_vint, [&](double w, double) {
+            return voiceCharacter.cutoffScale *
+                   p800math::exp2(voiceCharacter.cutoffSlope * p800math::log2(std::max(w, 1.0) / 1000.0));
+        });
+#else
+    if (u_vint > 0) wc *= v.m_vint(wc, u_vint, [&](double w, double vt) { return p800math::pow(VOICE_CUTOFF[i % NV_HW], vt) * p800math::exp2(vt * VOICE_CSLOPE[i % NV_HW] * p800math::log2(std::max(w, 1.0) / 1000.0)); });   // u_vint 0..1 scales the traits   // per-voice V/oct offset + scale
+#endif
     wc = std::clamp(wc, GB_WC_MIN, std::min(GB_WC_MAX, 0.42 * sr));
-    double gl = v.m_gl(wc, [&](double w) { return std::tan(PI * std::min(w + GB_LEAK_HZ, 0.45 * sr) * dt); }), Gl = gl / (1 + gl), H1 = 1 - Gl;
+#ifdef PRO8_SP16
+    auto& coef = v.filter;
+    if (coef.hz != wc) {
+        coef.hz = wc;
+        const double gl = p800math::tan(PI * std::min(wc + GB_LEAK_HZ, 0.45 * sr) * dt);
+        const double gq = p800math::tan(PI * std::min(GB_RQ * wc, 0.42 * sr) * dt);
+        coef.gl = gl / (1 + gl);
+        coef.gq = gq / (1 + gq);
+        coef.h1 = 1 - coef.gl;
+        coef.ain = wc / (wc + GB_LEAK_HZ);
+        coef.g = coef.gl * wc / (wc + GB_LEAK_HZ);
+        coef.g2 = coef.g * coef.g;
+        coef.a = coef.g2 * coef.g2 - GB_RHF * coef.g2 - (GB_R - GB_RHF) * coef.gq * coef.g2;
+        coef.kSlope = GB_KSLOPE != 0 ? p800math::pow(wc / 1000.0, GB_KSLOPE) : 1.0;
+    }
+    const double Gl = coef.gl, H1 = coef.h1, Gq = coef.gq, ain = coef.ain;
+    const double G = coef.g, G2 = coef.g2, A = coef.a;
+    const double Gh = resonance_hp, Sq = (1 - Gq) * v.s[4];
+    const double K = controls.resonance * voiceCharacter.resonance * RES_SCALE * coef.kSlope;
+#else
+    double gl = v.m_gl(wc, [&](double w) { return p800math::tan(PI * std::min(w + GB_LEAK_HZ, 0.45 * sr) * dt); }), Gl = gl / (1 + gl), H1 = 1 - Gl;
     const double G = Gl * wc / (wc + GB_LEAK_HZ);   // input gain of a leaky pole (DC gain wc/(wc+leak))
     const double ain = wc / (wc + GB_LEAK_HZ);
-    double gh = std::tan(PI * GB_C1_HZ * dt), Gh = gh / (1 + gh);
+    double gh = p800math::tan(PI * GB_C1_HZ * dt), Gh = gh / (1 + gh);
     double vm = u_vint > 0 ? 1.0 + u_vint * (VOICE_RES_K[i % NV_HW] - 1.0) : 1.0;   // per-voice loop gain (m_voices_sweep)
-    double K = v.mc_rk(P.res, [](double r) { return interp(GB_RES_K, r); }) * vm * RES_SCALE * (GB_KSLOPE != 0 ? v.m_ks(wc, [](double w) { return std::pow(w / 1000.0, GB_KSLOPE); }) : 1.0);
+    double K = v.mc_rk(P.res, [](double r) { return interp(GB_RES_K, r); }) * vm * RES_SCALE * (GB_KSLOPE != 0 ? v.m_ks(wc, [](double w) { return p800math::pow(w / 1000.0, GB_KSLOPE); }) : 1.0);
+    double gq = v.m_gq(wc, [&](double w) { return p800math::tan(PI * std::min(GB_RQ * w, 0.42 * sr) * dt); }), Gq = gq / (1 + gq), Sq = (1 - Gq) * v.s[4];
+    double G2 = G * G, G4 = G2 * G2;
+    double A = G4 - GB_RHF * G2 - (GB_R - GB_RHF) * Gq * G2;
+#endif
     double xin = GB_IN_POL * cell(GB_IN_POL * x, GB_IN_VS);                                   // IN1 gain cell (A+B summed here): one-sided cut-off
     double S1 = H1 * v.s[0], S2 = H1 * v.s[1], S3 = H1 * v.s[2], S4 = H1 * v.s[3];
-    double gq = v.m_gq(wc, [&](double w) { return std::tan(PI * std::min(GB_RQ * w, 0.42 * sr) * dt); }), Gq = gq / (1 + gq), Sq = (1 - Gq) * v.s[4];
-    double G2 = G * G, G4 = G2 * G2;
     // fb = OUT4 - [RHF OUT2 + (R - RHF) LP(OUT2)];  OUT2 = G2 u + (G S1 + S2),  OUT4 = G4 u + (G3 S1 + G2 S2 + G S3 + S4)
     double o2c = G * S1 + S2;
-    double A = G4 - GB_RHF * G2 - (GB_R - GB_RHF) * Gq * G2;
     double B = (G * G2 * S1 + G2 * S2 + G * S3 + S4) - GB_RHF * o2c - (GB_R - GB_RHF) * (Gq * o2c + Sq);
     double c1 = 1 - Gh;                                                       // C1 high-pass (fb - its low-pass state)
     double u = 0, fbh = v.sfb;
@@ -611,42 +1031,69 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
       double vv = (fb - v.spost) * Gh; double o = vv + v.spost; v.spost = o + vv; v.sfb = fb - o; }
     y *= GB_OUT;
     // VCA
-    double avel = 1.0 - (P.amp_vel / 65535.0) * (1.0 - std::pow(v.vel / 127.0, 1.15));
+#ifdef PRO8_SP16
+    const double avel = 1.0 - controls.ampVelocity * (1.0 - v.velocityCurve);
+#else
+    const double curve = p800math::pow(v.vel / 127.0, 1.15);
+    double avel = 1.0 - (P.amp_vel / 65535.0) * (1.0 - curve);
+#endif
     double vca = ae * avel * steal_gain;
     // lfo_target bit 64 ("VCA" in the community docs): no effect on the unit (m_lfo_dest)
     return y * vca;
 }
 
 void Engine::render(float* out, int n) {
+#ifdef PRO8_SP16
+    if (controls_dirty) update_controls();
+#endif
     double lhz = P.lfo_range ? interp(LFO_HZ_FAST, P.lfo_freq, true) : interp(LFO_HZ_SLOW, P.lfo_freq, true);
     if (lfo_sync) lhz = bpm / 60.0 / LFO_BEATS[lfo_div];   // tempo-synced LFO: one cycle per division
     double vhz = interp(VIB_HZ, P.vib_speed, true);
-    double nc = 1.0 - std::exp(-2 * PI * 40.0 * dt), nscale = 0.36 / 0.577 / std::sqrt(nc / (2 - nc));  // noise LFO: sd 0.36, ~40 Hz wide (m_mod_full)
+    double nc = 1.0 - p800math::exp(-2 * PI * 40.0 * dt), nscale = 0.36 / 0.577 / std::sqrt(nc / (2 - nc));  // noise LFO: sd 0.36, ~40 Hz wide (m_mod_full)
     double hpa = 1.0 / (1.0 + 2 * PI * OUT_HP_HZ * dt);
     double gain = cal ? OUT_GAIN_CAL : 0.25;
+#ifndef PRO8_SP16
     {   // VCO drift: per oscillator OU process, tau DRIFT_TAU, rms DRIFT_C (recordings/drift: 0.2-0.3 c over hours after warm-up)
-        double T = 2.0 * n * dt, a = std::exp(-T / DRIFT_TAU), b = DRIFT_C * std::sqrt(1 - a * a);
+        double T = 2.0 * n * dt, a = p800math::exp(-T / DRIFT_TAU), b = DRIFT_C * std::sqrt(1 - a * a);
         for (int i = 0, N = std::max(nvoices, pool()); i < N; ++i) { Voice& v = V[i]; v.drift_a = a * v.drift_a + b * gauss(rng); v.drift_b = a * v.drift_b + b * gauss(rng); }
     }
+#endif
     auto shared = [&](int s, double& lfo, double& vib) {   // per-sample global modulation (LFO, vibrato, arpeggio, knob glide)
+#ifdef PRO8_SP16
+        s = control_frame++;
+        if ((s & 127) == 0)
+            for (int i = 0; i < pool(); ++i) {
+                auto& v = V[i];
+                v.drift_a = drift_a_step * v.drift_a + drift_b_step * gauss(rng);
+                v.drift_b = drift_a_step * v.drift_b + drift_b_step * gauss(rng);
+            }
+#endif
         if (glide_p && (s & 15) == 0) {   // knob glide, every 16 samples: one-pole ~10 ms
-            const double kg = 1.0 - std::exp(-16.0 * dt / 0.010); double* tv[64]; int m = 0; bool more = false;
+#ifdef PRO8_SP16
+            const double kg = knob_step;
+#else
+            const double kg = 1.0 - p800math::exp(-16.0 * dt / 0.010);
+#endif
+            double* tv[64]; int m = 0; bool more = false;
             this->Pt.each_cont([&](double& x) { tv[m++] = &x; }); m = 0;
             P.each_cont([&](double& x) { double t = *tv[m++]; x += kg * (t - x); if (std::fabs(t - x) > 0.5) more = true; else x = t; });
             glide_p = more;
+#ifdef PRO8_SP16
+            update_controls();
+#endif
         }
         double p = lfo_ph;
         switch (P.lfo_shape) {
         case 0: lfo = p < 0.5 ? 1.0 : -1.0; break;
         case 1: lfo = p < 0.5 ? 4 * p - 1 : 3 - 4 * p; break;
         case 2: lfo = lfo_rand; break;
-        case 3: lfo = std::sin(2 * PI * p); break;
+        case 3: lfo = p800math::sin(2 * PI * p); break;
         case 5: lfo = 2 * p - 1; break;
         default: lfo = 0; break;
         }
-        double half = std::floor(lfo_ph * 2);
+        double half = p800math::floor(lfo_ph * 2);
         lfo_ph += lhz * dt; if (lfo_ph >= 1) lfo_ph -= 1;
-        if (std::floor(lfo_ph * 2) != half) lfo_rand = uni(rng);          // S&H: new value twice per period
+        if (p800math::floor(lfo_ph * 2) != half) lfo_rand = uni(rng);          // S&H: new value twice per period
         lfo_noise += nc * (uni(rng) * nscale - lfo_noise);
         double vt = vib_ph < 0.5 ? 4 * vib_ph - 1 : 3 - 4 * vib_ph; vib_ph += vhz * dt; if (vib_ph >= 1) vib_ph -= 1;
         vib = vt * 700.0 * (P.vib_amt / 65535.0) * (P.mw_target == 1 ? wheel : 1.0);   // measured 1400 c p-p at max
@@ -662,28 +1109,60 @@ void Engine::render(float* out, int n) {
         double y = hpa * (hp_y + mix - hp_x); hp_x = mix; hp_y = y;
         { double o = lp1_b * y + lp1_b * lp1_x - lp1_a * lp1_y; lp1_x = y; lp1_y = o; y = o; }
         { double o = bq_b0 * y + bq_z1; bq_z1 = bq_b1 * y - bq_a1 * o + bq_z2; bq_z2 = bq_b2 * y - bq_a2 * o; y = o; }
-        dec_buf[dec_pos] = y; dec_pos = (dec_pos + 1) % DEC_TAPS;
+#ifdef PRO8_SP16
+        dec_buf[dec_pos + DEC_TAPS] = y;
+#endif
+        dec_buf[dec_pos] = y;
+        if (++dec_pos == DEC_TAPS) dec_pos = 0;
         if (s & 1) {
+#ifdef PRO8_SP16
+            // The centered Kaiser FIR is symmetric. Fold its two sides within
+            // contiguous windows from the mirrored history buffer.
+            const double* history = dec_buf + dec_pos;
+            constexpr int midpoint = DEC_TAPS / 2;
+            double acc = 0;
+            for (int k = 0; k < midpoint; ++k)
+                acc += dec_h[k] * (history[k] + history[DEC_TAPS - 1 - k]);
+            acc += dec_h[midpoint] * history[midpoint];
+#else
             double acc = 0; int j = dec_pos;
             for (int k = 0; k < DEC_TAPS; ++k) { acc += dec_h[k] * dec_buf[j]; j = (j + 1) % DEC_TAPS; }
+#endif
             out[s >> 1] = (float)(acc * gain);
         }
     };
     const int N = std::max(nvoices, pool()), S = 2 * n;
     int act[NV], na = 0;
-    for (int i = 0; i < N; ++i) if (i < NV_HW ? (mask >> i & 1) : true) act[na++] = i;
+#ifdef PRO8_SP16
+    const bool arpCanTrigger = arp_mode && !arp_held.empty();
+#endif
+    for (int i = 0; i < N; ++i) {
+        if (i < NV_HW && !(mask >> i & 1)) continue;
+#ifdef PRO8_SP16
+        // Arpeggiator steps can start a voice inside this sample loop.
+        if (!arpCanTrigger && V[i].fenv.st == Env::Idle && V[i].audio_idle()) continue;
+#endif
+        act[na++] = i;
+    }
+#ifndef PRO8_SP16
     bool serial = glide_p || (arp_mode && !arp_held.empty());
     int busy = 0; for (int k = 0; k < na; ++k) { const Voice& v = V[act[k]]; if (v.steal > 0) serial = true; if (v.gate || v.aenv.st != Env::Idle) ++busy; }
     if (nthreads < 0) nthreads = std::max(0, std::min(3, (int)std::thread::hardware_concurrency() - 1));
     if (serial || nthreads == 0 || busy < 12) {
+#else
+    {
+#endif
         for (int s = 0; s < S; ++s) {
             double lfo, vib; shared(s, lfo, vib);
             double mix = 0;
             for (int k = 0; k < na; ++k) mix += tick_voice(V[act[k]], act[k], lfo, lfo_noise, vib, lfo_pw_sm);
             output(s, mix);
         }
+#ifndef PRO8_SP16
         return;
+#endif
     }
+#ifndef PRO8_SP16
     if ((int)sh_lfo.size() < S) { sh_lfo.resize(S); sh_ln.resize(S); sh_vib.resize(S); sh_pw.resize(S); }
     if ((int)vbuf.size() < NV * S) vbuf.resize(NV * S);
     for (int s = 0; s < S; ++s) { double lfo, vib; shared(s, lfo, vib); sh_lfo[s] = lfo; sh_ln[s] = lfo_noise; sh_vib[s] = vib; sh_pw[s] = lfo_pw_sm; }
@@ -694,10 +1173,12 @@ void Engine::render(float* out, int n) {
             for (int s = 0; s < S; ++s) b[s] = tick_voice(v, act[k], sh_lfo[s], sh_ln[s], sh_vib[s], sh_pw[s]); }
     });
     for (int s = 0; s < S; ++s) { double mix = 0; for (int k = 0; k < na; ++k) mix += vbuf[(size_t)k * S + s]; output(s, mix); }
+#endif
 }
 
 }  // namespace p800
 
+#ifndef PRO8_SP16
 extern "C" {
 void* p800_create(double sr) { return new p800::Engine(sr); }
 void p800_destroy(void* e) { delete (p800::Engine*)e; }
@@ -723,3 +1204,4 @@ int p800_set_cal(const char* name, double v) {
     return 0;
 }
 }
+#endif

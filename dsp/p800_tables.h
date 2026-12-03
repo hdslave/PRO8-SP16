@@ -3,6 +3,7 @@
 // PRO-800 measured laws (docs/RESULTS.md). All knob values are 0..65535 as in the patch (SysEx) data.
 #pragma once
 #include <cmath>
+#include "p800_math.h"
 #include <cstddef>
 
 namespace p800 {
@@ -15,9 +16,9 @@ inline double interp(const Pt (&t)[N], double x, bool logy = false) {
     if (x <= t[0].x) return t[0].y;
     if (x >= t[N - 1].x) return t[N - 1].y;
     size_t i = 1;
-    while (t[i].x < x) ++i;
+    while (i < N - 1 && t[i].x < x) ++i;
     double f = (x - t[i - 1].x) / (t[i].x - t[i - 1].x);
-    if (logy) return std::exp(std::log(t[i - 1].y) + f * (std::log(t[i].y) - std::log(t[i - 1].y)));
+    if (logy) return p800math::exp(p800math::log(t[i - 1].y) + f * (p800math::log(t[i].y) - p800math::log(t[i - 1].y)));
     return t[i - 1].y + f * (t[i].y - t[i - 1].y);
 }
 
