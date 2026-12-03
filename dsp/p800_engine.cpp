@@ -246,6 +246,19 @@ Engine::~Engine() = default;
 void Engine::set_threads(int) {}
 #endif
 
+void Engine::update_voice_rates() {
+    cv_step = 1.0 - p800math::exp(-2 * PI * CV_RC_HZ * dt);
+    amp_step = ASLEW_TAU > 0 ? 1.0 - p800math::exp(-dt / ASLEW_TAU) : 0;
+    filter_step = 1.0 - p800math::exp(-dt / FSLEW_TAU);
+    mixer_step = 1.0 - p800math::exp(-2 * PI * MIX_HP_HZ * dt);
+    ring_g = p800math::tan(PI * VCA_RING_F * dt);
+    const double ringQ = 0.5 / VCA_RING_Q;
+    ring_width = 2 * ringQ + ring_g;
+    ring_divisor = 1 + 2 * ringQ * ring_g + ring_g * ring_g;
+    const double g = p800math::tan(PI * GB_C1_HZ * dt);
+    resonance_hp = g / (1 + g);
+}
+
 void Engine::set_sample_rate(double s) {
     for (auto& v : V) {
         v.m_inca = v.m_incb = v.m_hfa = v.m_hfb = Memo{};
@@ -257,19 +270,13 @@ void Engine::set_sample_rate(double s) {
     }
     out_sr = s; sr = 2.0 * s; dt = 1.0 / sr;   // everything runs at 2x, decimated by a linear-phase FIR at the output
 #ifdef PRO8_SP16
+    lfoNoiseRate = 1.0 - p800math::exp(-2 * PI * 40.0 * dt);
+    lfoNoiseScale = 0.36 / 0.577 / std::sqrt(lfoNoiseRate / (2 - lfoNoiseRate));
+    outputHighpass = 1.0 / (1.0 + 2 * PI * OUT_HP_HZ * dt);
     drift_a_step = p800math::exp(-128.0 * dt / DRIFT_TAU);
     drift_b_step = DRIFT_C * std::sqrt(1 - drift_a_step * drift_a_step);
     knob_step = 1.0 - p800math::exp(-16.0 * dt / 0.010);
-    cv_step = 1.0 - p800math::exp(-2 * PI * CV_RC_HZ * dt);
-    amp_step = ASLEW_TAU > 0 ? 1.0 - p800math::exp(-dt / ASLEW_TAU) : 0;
-    filter_step = 1.0 - p800math::exp(-dt / FSLEW_TAU);
-    mixer_step = 1.0 - p800math::exp(-2 * PI * MIX_HP_HZ * dt);
-    ring_g = p800math::tan(PI * VCA_RING_F * dt);
-    const double ringQ = 0.5 / VCA_RING_Q;
-    ring_width = 2 * ringQ + ring_g;
-    ring_divisor = 1 + 2 * ringQ * ring_g + ring_g * ring_g;
-    const double g = p800math::tan(PI * GB_C1_HZ * dt);
-    resonance_hp = g / (1 + g);
+    update_voice_rates();
     for (auto& voice : V) voice.filter = {};
     controls_dirty = true;
 #endif
@@ -286,11 +293,13 @@ void Engine::set_sample_rate(double s) {
         dec_pos = 0;
     }
     {   // output stage of the unit (measured saw rolloff, every note): one-pole 14 kHz + two-pole 20 kHz Q 0.75 (bilinear)
-        double w1 = p800math::tan(PI * OUT_LP_HZ / sr); lp1_b = w1 / (1 + w1); lp1_a = (w1 - 1) / (w1 + 1);
+        // A bilinear low-pass needs a corner below the internal Nyquist frequency.
+        const auto inBand = [this](double hz) { return hz < 0.5 * sr ? hz : 0.49 * sr; };
+        double w1 = p800math::tan(PI * inBand(OUT_LP_HZ) / sr); lp1_b = w1 / (1 + w1); lp1_a = (w1 - 1) / (w1 + 1);
 #ifdef PRO8_SP16
         const double corner = std::min(OUT_LP2_HZ, 0.49 * sr);
 #else
-        const double corner = OUT_LP2_HZ;
+        const double corner = inBand(OUT_LP2_HZ);
 #endif
         double w = p800math::tan(PI * corner / sr), q = OUT_LP2_Q, n0 = 1 + w / q + w * w;
         bq_b0 = w * w / n0; bq_b1 = 2 * bq_b0; bq_b2 = bq_b0; bq_a1 = 2 * (w * w - 1) / n0; bq_a2 = (1 - w / q + w * w) / n0;
@@ -337,6 +346,56 @@ Voice::PitchTargets Engine::oscillator_targets(const Voice& v, int index, double
     b += controls.fineB;
     if (u_vint > 0) { a += v.vintageA; b += v.vintageB; }
     return {a, b};
+}
+
+// The cutoff knob and the summed modulation determine every pole coefficient.
+// Vintage trim and sample rate changes invalidate the voice's cached inputs.
+void Engine::update_filter(Voice& v, int i, double oct) {
+    auto& coef = v.filter;
+    const double wk = controls.cutoff;
+    coef.oct = oct;
+    coef.knob = wk;
+    double wc = oct == 0.0 ? wk : sharedWarp(oct, wk, [&](double shift, double hz) {
+        const double r = controls.warp;
+        const double scale = p800math::exp2(shift);
+        return hz * scale / p800math::exp2_near_zero(p800math::log2(1.0 - r + r * scale * scale * scale) / 3.0);
+    });
+    if (u_vx > 0) wc *= v.rjf;
+    if (u_vint > 0)
+        wc *= v.m_vint(wc, u_vint, [&](double w, double) {
+            const double shift = character[i].cutoffSlope * p800math::log2(std::max(w, 1.0) / 1000.0);
+            return character[i].cutoffScale * p800math::exp2_near_zero(shift);
+        });
+    wc = std::clamp(wc, GB_WC_MIN, std::min(GB_WC_MAX, 0.42 * sr));
+    if (coef.hz != wc) {
+        coef.hz = wc;
+        const double gl = p800math::tan(PI * std::min(wc + GB_LEAK_HZ, 0.45 * sr) * dt);
+        const double gq = p800math::tan(PI * std::min(GB_RQ * wc, 0.42 * sr) * dt);
+        coef.gl = gl / (1 + gl);
+        coef.gq = gq / (1 + gq);
+        coef.h1 = 1 - coef.gl;
+        coef.ain = wc / (wc + GB_LEAK_HZ);
+        coef.g = coef.gl * wc / (wc + GB_LEAK_HZ);
+        coef.g2 = coef.g * coef.g;
+        coef.a = coef.g2 * coef.g2 - GB_RHF * coef.g2 - (GB_R - GB_RHF) * coef.gq * coef.g2;
+        // The clamped 39.4 Hz to 36 kHz range keeps this exponent within one tenth of an octave.
+        coef.kSlope = p800math::exp2_fraction(p800math::log2(wc / 1000.0) * GB_KSLOPE);
+    }
+}
+
+void Engine::update_keytrack(Voice& voice) const {
+    voice.keytrackOctaves = controls.keytrack * (voice.pitch - controls.keyReference) / 12.0;
+    voice.keytrackCorrection = controls.keytrack * voice.pitchCorrection / 1200.0;
+}
+
+void Engine::update_velocity(Voice& voice) const {
+    voice.ampVelocityGain = 1.0 - controls.ampVelocity * (1.0 - voice.velocityCurve);
+    voice.filterVelocityGain = 1.0 - controls.filterVelocity * (1.0 - voice.velocity);
+}
+
+void Engine::update_filter_bend() {
+    controls.filterBend = bend * (P.pitch_range / 2048.0) / 12.0 * 0.93;
+    controls.fixedFilterOctaves = (P.bend_target == 2 ? controls.filterBend : 0.0) + controls.filterPressure;
 }
 
 void Engine::update_controls() {
@@ -388,6 +447,7 @@ void Engine::update_controls() {
                                             (P.mw_target == 0 ? wheel * MW_AMT[std::min<int>(P.mw_amt, 3)] * 65535.0 : 0.0));
     controls.lfoCents = 0.5 * interp(LFO_PP_CENTS, amount);
     controls.pwmAmount = amount / 65535.0;
+    controls.vibratoDepth = P.vib_amt / 65535.0;
     controls.dynamicPitch = (P.vib_amt != 0 && (P.mw_target != 1 || wheel != 0)) ||
                             (controls.lfoCents != 0 && (controls.pitchLfoA || controls.pitchLfoB));
     invalidate_pitch_targets();
@@ -397,26 +457,45 @@ void Engine::update_controls() {
         controls.widthA = std::clamp(controls.widthA, 0.02, 0.98);
         controls.widthB = std::clamp(controls.widthB, 0.02, 0.98);
     }
-    controls.ampVelocity = P.amp_vel / 65535.0;
-    controls.filterVelocity = P.filt_vel / 65535.0;
+    const double ampVelocity = P.amp_vel / 65535.0;
+    const double filterVelocity = P.filt_vel / 65535.0;
+    if (controls.ampVelocity != ampVelocity || controls.filterVelocity != filterVelocity) {
+        controls.ampVelocity = ampVelocity;
+        controls.filterVelocity = filterVelocity;
+        for (auto& voice : V) update_velocity(voice);
+    }
+    controls.filterPressure = 0.047 * pressure * (P.vcf_at / 32768.0);
+    update_filter_bend();
     controls.filterEnv = (P.fenv_amt - 32768.0) / 4096.0 * 1.38;
-    controls.cutoff = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
-    const double ratio = controls.cutoff / GB_WARP_F;
-    controls.warp = std::min(0.95, ratio * ratio * ratio);
-    controls.cutoffLevel = p800math::pow(10.0, interp(CUTOFF_FLOOR_DB, P.cutoff) / 20.0);
+    if (controls.cutoffKnob != P.cutoff) {
+        controls.cutoffKnob = P.cutoff;
+        controls.cutoff = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
+        const double ratio = controls.cutoff / GB_WARP_F;
+        controls.warp = std::min(0.95, ratio * ratio * ratio);
+        controls.cutoffLevel = p800math::pow(10.0, interp(CUTOFF_FLOOR_DB, P.cutoff) / 20.0);
+    }
     controls.polyEnv = (P.pm_env - 32768.0) / 1000.0 * 182.0;
     controls.polyPitch = P.pm_freq ? interp(PM_FREQ_AMT, P.pm_oscb) : 0.0;
     controls.polyFilter = P.pm_filt ? p800math::pow(P.pm_oscb / 65535.0, 1.25) : 0.0;
     controls.noiseLevel = P.noise ? NOISE_FULL * p800math::pow(10.0, interp(NOISE_DB, P.noise) / 20.0) : 0.0;
     static const double KT[] = {0.0, 0.47, 0.945};
-    controls.keytrack = KT[std::min<int>(P.keytrk, 2)];
-    controls.keyReference = 24 + 12 * P.kbd_ref;
+    const double keytrack = KT[std::min<int>(P.keytrk, 2)];
+    const int reference = 24 + 12 * P.kbd_ref;
+    if (controls.keytrack != keytrack || controls.keyReference != reference) {
+        controls.keytrack = keytrack;
+        controls.keyReference = reference;
+        for (auto& voice : V) update_keytrack(voice);
+    }
+    controls.fixedFilterCV = controls.filterEnv == 0.0 && keytrack == 0.0 &&
+                             (!controls.filterLfo || controls.lfoCents == 0.0);
     controls_dirty = false;
 }
 #endif
 
 void Engine::set_character(double vint, double vint_x, double spread) {
 #ifdef PRO8_SP16
+    if (vint != u_vint || (vint_x > 0) != (u_vx > 0))
+        for (auto& voice : V) voice.filter.oct = std::nan("");
     if (vint != u_vint) {
         for (int i = 0; i < NV_HW; ++i) {
             if (vint > 0.0) {
@@ -448,10 +527,12 @@ void Engine::start_voice(int i, int note, int vel, double interval, bool from_ze
 #ifdef PRO8_SP16
     v.velocity = vel / 127.0;
     v.velocityCurve = p800math::pow(v.velocity, 1.15);
+    update_velocity(v);
 #endif
     if (u_vx > 0) { v.rja = u_vx * 3.0 * gauss(rng); v.rjb = u_vx * 3.0 * gauss(rng); v.rjf = p800math::exp(u_vx * 0.03 * gauss(rng)); }
     else { v.rja = v.rjb = 0; v.rjf = 1; }
 #ifdef PRO8_SP16
+    v.filter.oct = std::nan(""); // a new strike can choose a different cutoff trim
     update_oscillator_drift(v);
 #endif
     v.pitch_target = target; last_pitch = target;
@@ -654,7 +735,7 @@ void Engine::reset_runtime() {
     rng.seed(12345);
     for (int i = 0; i < pool(); ++i) V[i].rs = 0x9E3779B97F4A7C15ULL * uint64_t(i + 1);
     gauss.reset();
-    P = Pt; glide_p = false; controls_dirty = true;
+    P = Pt; movingCount = 0; controls_dirty = true;
     transport_start();
 }
 #endif
@@ -690,6 +771,7 @@ void Engine::midi(uint8_t st, uint8_t d1, uint8_t d2) {
         bend = ((d2 << 7 | d1) - 8192) / 8192.0;
 #ifdef PRO8_SP16
         invalidate_pitch_targets();
+        update_filter_bend();
 #endif
         break;
     case 0xD0:
@@ -745,12 +827,17 @@ double Engine::osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, doub
     return y;
 }
 
+#ifdef PRO8_SP16
+double Engine::tick_voice(Voice& v, int i, double lfoCents, double vib, double lfo_pw) {
+#else
 double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib, double lfo_pw) {
+#endif
     if (v.audio_idle()) {
         // silent voice: the filter envelope keeps running (a longer filter release must finish, as on the unit)
         if (v.fenv.st != Env::Idle) {
 #ifdef PRO8_SP16
-            v.fenv.tick(dt, 1, 1, 0, controls.filterReleaseTime, P.fe_shape);
+            if (v.fenv.st == Env::Release) v.fenv.tick(controls.filterRates);
+            else v.fenv.tick(dt, 1, 1, 0, controls.filterReleaseTime, P.fe_shape);
 #else
             double tr0 = v.mc_tr0(P.fe_r + 1e6 * P.fe_speed, [&](double) { return P.fe_speed ? interp(REL_T_SLOW, P.fe_r, true) : interp(REL_T_FAST, P.fe_r, true); });
             v.fenv.tick(dt, 1, 1, 0, FENV_T * tr0, P.fe_shape);
@@ -786,6 +873,7 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         v.oscDeviationA = deviation(0);
         v.oscDeviationB = deviation(1);
         v.pitchCorrection = interp(PITCH_DEV, v.pitch);
+        update_keytrack(v);
         update_oscillator_drift(v);
     }
     double ae = std::max(0.0, v.aenv.tick(controls.ampRates));
@@ -795,25 +883,14 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     auto TR = [&](Memo& m, double x, int speed) { return m(x + 1e6 * speed, [&](double) { return speed ? interp(REL_T_SLOW, x, true) : interp(REL_T_FAST, x, true); }); };
     double ae = std::max(0.0, v.aenv.tick(dt, TA(v.mc_ta, P.ae_a, P.ae_speed), TD(v.mc_td, P.ae_d, P.ae_speed), v.mc_sus(P.ae_s, [](double x) { return interp(SUSTAIN, x); }), TR(v.mc_tr, P.ae_r, P.ae_speed), P.ae_shape));
 #endif
-#ifdef PRO8_SP16
     const double cvRate = cv_step, ampRate = amp_step;
-#else
-    const double cvRate = 1.0 - p800math::exp(-2 * PI * CV_RC_HZ * dt);
-    const double ampRate = ASLEW_TAU > 0 ? 1.0 - p800math::exp(-dt / ASLEW_TAU) : 0;
-#endif
     v.vca_sm += (ae - v.vca_sm) * vca_c; v.cv_amp += (v.vca_sm - v.cv_amp) * cvRate; ae = v.cv_amp;
     if (ASLEW_TAU > 0) { double d = ae - v.cv_as; v.cv_as += d * ampRate; d = ae - v.cv_as;
         if (d > ASLEW_V) v.cv_as = ae - ASLEW_V; else if (d < -ASLEW_V) v.cv_as = ae + ASLEW_V; ae = std::max(0.0, v.cv_as); }   // + AMP CV S&H RC   // VCA control smoothing (HW attack 0: 10->90 % in ~2 ms, no clicks)
     if (VCA_RING_K != 0) {   // VCA CV rings slightly after fast moves (m_env_full: dip + bump -35..-50 dB after decay/release, ~0.7 s period); clamped at 0
-#ifdef PRO8_SP16
         const double g = ring_g;
         double hp = (ae - ring_width * v.rbp - v.rlp) / ring_divisor;
         double b = g * hp + v.rbp, l = g * b + v.rlp;
-#else
-        const double g = p800math::tan(PI * VCA_RING_F * dt);
-        const double R = 0.5 / VCA_RING_Q;
-        double hp = (ae - (2 * R + g) * v.rbp - v.rlp) / (1 + 2 * R * g + g * g), b = g * hp + v.rbp, l = g * b + v.rlp;
-#endif
         v.rbp = g * hp + b; v.rlp = g * b + l;
         if (std::fabs(v.rbp) + std::fabs(v.rlp - ae) < 1e-7) { v.rbp = 0; v.rlp = ae; }
         if (v.aenv.st != Env::Attack) ae = std::max(0.0, ae + VCA_RING_K * b);   // only after falls (where it was measured); on a slow attack it clamped the VCA shut for the first ~50 ms
@@ -823,8 +900,7 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     const double fe = std::max(0.0, v.fenv.tick(controls.filterRates));
     const double md = controls.modDelay;
     const double mdf = md <= 0.0 ? 1.0 : v.t_on < md ? 0.0 : std::min(1.0, (v.t_on - md) / (0.43 * md));
-    const double lfo_c = controls.pitchLfoA || controls.pitchLfoB || controls.filterLfo
-        ? controls.lfoCents * (P.lfo_shape == 4 ? lnoise : lfo) * mdf : 0.0;
+    const double lfo_c = lfoCents * mdf;
     Voice::PitchTargets targets;
     if (controls.dynamicPitch) targets = oscillator_targets(v, i, vib, lfo_c);
     else {
@@ -879,7 +955,7 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     }
 #endif
 #ifdef PRO8_SP16
-    const double fvel = 1.0 - controls.filterVelocity * (1.0 - v.velocity);
+    const double fvel = v.filterVelocityGain;
     if (P.pm_freq) ca += controls.polyEnv * fe * fvel;
 #else
     const double fvel = 1.0 - (P.filt_vel / 65535.0) * (1.0 - v.vel / 127.0);
@@ -958,13 +1034,18 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         v.hfa += ga * (oa - v.hfa); v.hfb += gb * (ob - v.hfb); oa = v.hfa; ob = v.hfb;
     }
     {   // per-VCO coupling capacitor and level-OTA input
-#ifdef PRO8_SP16
         const double kh = mixer_step;
-#else
-        const double kh = 1.0 - p800math::exp(-2 * PI * MIX_HP_HZ * dt);
-#endif
         v.mx_a += kh * (oa - v.mx_a); oa -= v.mx_a; v.mx_b += kh * (ob - v.mx_b); ob -= v.mx_b;
-        if (MIX_OTA_K > 0) { oa = ftanh(MIX_OTA_K * oa) / MIX_OTA_K; ob = ftanh(MIX_OTA_K * ob) / MIX_OTA_K; }
+        if (MIX_OTA_K > 0) {
+#ifdef PRO8_SP16
+            // The drive is memoryless and preserves polarity. Both coupling capacitors still track the oscillators.
+            if (controls.mixA != 0) oa = ftanh(MIX_OTA_K * oa) / MIX_OTA_K;
+            if (controls.mixB != 0) ob = ftanh(MIX_OTA_K * ob) / MIX_OTA_K;
+#else
+            oa = ftanh(MIX_OTA_K * oa) / MIX_OTA_K;
+            ob = ftanh(MIX_OTA_K * ob) / MIX_OTA_K;
+#endif
+        }
     }
 #ifdef PRO8_SP16
     double x = controls.mixA * oa + controls.mixB * ob;
@@ -984,10 +1065,16 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     // cutoff
 #ifdef PRO8_SP16
     x *= controls.cutoffLevel;
-    double oct = controls.filterEnv * fe * fvel;
-    if (controls.keytrack != 0.0) {
-        oct += controls.keytrack * (v.pitch - controls.keyReference) / 12.0;
-        oct -= controls.keytrack * v.pitchCorrection / 1200.0;
+    double oct = controls.fixedFilterOctaves;
+    if (!controls.fixedFilterCV) {
+        oct = controls.filterEnv * fe * fvel;
+        if (controls.keytrack != 0.0) {
+            oct += v.keytrackOctaves;
+            oct -= v.keytrackCorrection;
+        }
+        if (controls.filterLfo) oct += 4.5 * lfo_c / 1200.0;
+        if (P.bend_target == 2) oct += controls.filterBend;
+        oct += controls.filterPressure;
     }
 #else
     x *= v.mc_cfl(P.cutoff, [](double c) { return p800math::pow(10.0, interp(CUTOFF_FLOOR_DB, c) / 20.0); });
@@ -997,23 +1084,27 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     // the VCOs are retuned to A440 (the unit's scale error PITCH_DEV removed); the keytracked filter moves with them so the
     // filter tone keeps its relation to the note's harmonics (self-oscillating patches lock like on the unit, A-59)
     oct -= KT[std::min<int>(P.keytrk, 2)] * interp(PITCH_DEV, v.pitch) / 1200.0;
-#endif
     if (P.lfo_target & 2) oct += 4.5 * lfo_c / 1200.0;        // measured: filter swing = 4.3x the pitch swing (m_lfo_dest)
     if (P.bend_target == 2) oct += bend * (P.pitch_range / 2048.0) / 12.0 * 0.93;
     oct += 0.047 * pressure * (P.vcf_at / 32768.0);
+#endif
     {   // filter CV (knob + env + keytrack + LFO + bend + AT, all from the DAC): S&H RC, then FSLEW (RC 15 ms; big steps pass
         // through the diodes, the output trails the input by the diode drop), then FSUM adds the audio-rate poly-mod
         double cvf = oct;   // the knob part is constant per patch; only the summed modulation needs the RC/slew
-#ifdef PRO8_SP16
         const double ks = filter_step;
-#else
-        const double ks = 1.0 - p800math::exp(-dt / FSLEW_TAU);
-#endif
         const double kc = cvRate;
         if (!v.cv_ok) { v.cv_f = cvf; v.cv_fs = cvf; }
-        v.cv_f += kc * (cvf - v.cv_f);
-        double d = v.cv_f - v.cv_fs; v.cv_fs += ks * d;
-        d = v.cv_f - v.cv_fs; if (d > FSLEW_OCT) v.cv_fs = v.cv_f - FSLEW_OCT; else if (d < -FSLEW_OCT) v.cv_fs = v.cv_f + FSLEW_OCT;
+#ifdef PRO8_SP16
+        if (cvf != v.cv_f || v.cv_f != v.cv_fs)
+#endif
+        {
+            v.cv_f += kc * (cvf - v.cv_f);
+            double d = v.cv_f - v.cv_fs;
+            v.cv_fs += ks * d;
+            d = v.cv_f - v.cv_fs;
+            if (d > FSLEW_OCT) v.cv_fs = v.cv_f - FSLEW_OCT;
+            else if (d < -FSLEW_OCT) v.cv_fs = v.cv_f + FSLEW_OCT;
+        }
         oct = v.cv_fs;
         v.cv_ok = true;
     }
@@ -1032,18 +1123,13 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     // knob -> pole frequency as measured (GB_FC_RAW, compression included); the summed CV (env, keytrack, LFO ...) acts in the
     // uncompressed domain: unwarp the knob value, add the octaves, warp back
 #ifdef PRO8_SP16
-    const double wk = controls.cutoff;
-    // The calibration uses a cubic warp. Combining the unwarp and rewarp
-    // removes their shared gain and leaves one cube root of a positive value.
-    double wc = oct == 0.0 ? wk : v.warpedCutoff(oct, wk, [&](double shift, double frequency) {
-        // Voices receiving the same moving filter CV can share this conversion.
-        return sharedWarp(shift, frequency, [&](double octaves, double hz) {
-            const double r = controls.warp;
-            const double pitchScale = p800math::exp2(octaves);
-            return hz * pitchScale /
-                p800math::exp2(p800math::log2(1.0 - r + r * pitchScale * pitchScale * pitchScale) / 3.0);
-        });
-    });
+    const auto& coef = v.filter;
+    if (coef.oct != oct || coef.knob != controls.cutoff)
+        update_filter(v, i, oct);
+    const double Gl = coef.gl, H1 = coef.h1, Gq = coef.gq, ain = coef.ain;
+    const double G = coef.g, G2 = coef.g2, A = coef.a;
+    const double Gh = resonance_hp, Sq = (1 - Gq) * v.s[4];
+    const double K = controls.resonance * character[i].resonance * RES_SCALE * coef.kSlope;
 #else
     double wk = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
     double wc;
@@ -1054,43 +1140,13 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         auto warp = [](double w) { return w / p800math::pow(1.0 + p800math::pow(w / GB_WARP_F, GB_WARP_N), 1.0 / GB_WARP_N); };
         wc = oct == 0.0 ? wk : wk * warp(wl) / warp(wl0);
     } else wc = wk * p800math::exp2(oct);
-#endif
     if (u_vx > 0) wc *= v.rjf;
-#ifdef PRO8_SP16
-    const auto& voiceCharacter = character[i];
-    if (u_vint > 0)
-        wc *= v.m_vint(wc, u_vint, [&](double w, double) {
-            return voiceCharacter.cutoffScale *
-                   p800math::exp2(voiceCharacter.cutoffSlope * p800math::log2(std::max(w, 1.0) / 1000.0));
-        });
-#else
     if (u_vint > 0) wc *= v.m_vint(wc, u_vint, [&](double w, double vt) { return p800math::pow(VOICE_CUTOFF[i % NV_HW], vt) * p800math::exp2(vt * VOICE_CSLOPE[i % NV_HW] * p800math::log2(std::max(w, 1.0) / 1000.0)); });   // u_vint 0..1 scales the traits   // per-voice V/oct offset + scale
-#endif
     wc = std::clamp(wc, GB_WC_MIN, std::min(GB_WC_MAX, 0.42 * sr));
-#ifdef PRO8_SP16
-    auto& coef = v.filter;
-    if (coef.hz != wc) {
-        coef.hz = wc;
-        const double gl = p800math::tan(PI * std::min(wc + GB_LEAK_HZ, 0.45 * sr) * dt);
-        const double gq = p800math::tan(PI * std::min(GB_RQ * wc, 0.42 * sr) * dt);
-        coef.gl = gl / (1 + gl);
-        coef.gq = gq / (1 + gq);
-        coef.h1 = 1 - coef.gl;
-        coef.ain = wc / (wc + GB_LEAK_HZ);
-        coef.g = coef.gl * wc / (wc + GB_LEAK_HZ);
-        coef.g2 = coef.g * coef.g;
-        coef.a = coef.g2 * coef.g2 - GB_RHF * coef.g2 - (GB_R - GB_RHF) * coef.gq * coef.g2;
-        coef.kSlope = GB_KSLOPE != 0 ? p800math::pow(wc / 1000.0, GB_KSLOPE) : 1.0;
-    }
-    const double Gl = coef.gl, H1 = coef.h1, Gq = coef.gq, ain = coef.ain;
-    const double G = coef.g, G2 = coef.g2, A = coef.a;
-    const double Gh = resonance_hp, Sq = (1 - Gq) * v.s[4];
-    const double K = controls.resonance * voiceCharacter.resonance * RES_SCALE * coef.kSlope;
-#else
     double gl = v.m_gl(wc, [&](double w) { return p800math::tan(PI * std::min(w + GB_LEAK_HZ, 0.45 * sr) * dt); }), Gl = gl / (1 + gl), H1 = 1 - Gl;
     const double G = Gl * wc / (wc + GB_LEAK_HZ);   // input gain of a leaky pole (DC gain wc/(wc+leak))
     const double ain = wc / (wc + GB_LEAK_HZ);
-    double gh = p800math::tan(PI * GB_C1_HZ * dt), Gh = gh / (1 + gh);
+    const double Gh = resonance_hp;
     double vm = u_vint > 0 ? 1.0 + u_vint * (VOICE_RES_K[i % NV_HW] - 1.0) : 1.0;   // per-voice loop gain (m_voices_sweep)
     double K = v.mc_rk(P.res, [](double r) { return interp(GB_RES_K, r); }) * vm * RES_SCALE * (GB_KSLOPE != 0 ? v.m_ks(wc, [](double w) { return p800math::pow(w / 1000.0, GB_KSLOPE); }) : 1.0);
     double gq = v.m_gq(wc, [&](double w) { return p800math::tan(PI * std::min(GB_RQ * w, 0.42 * sr) * dt); }), Gq = gq / (1 + gq), Sq = (1 - Gq) * v.s[4];
@@ -1120,7 +1176,7 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     y *= GB_OUT;
     // VCA
 #ifdef PRO8_SP16
-    const double avel = 1.0 - controls.ampVelocity * (1.0 - v.velocityCurve);
+    const double avel = v.ampVelocityGain;
 #else
     const double curve = p800math::pow(v.vel / 127.0, 1.15);
     double avel = 1.0 - (P.amp_vel / 65535.0) * (1.0 - curve);
@@ -1133,12 +1189,22 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
 void Engine::render(float* out, int n) {
 #ifdef PRO8_SP16
     if (controls_dirty) update_controls();
-#endif
+    // Snapshot rates at the same render boundary as knob smoothing and sample-timed edits.
+    const double lhz = lfo_sync ? bpm / 60.0 / LFO_BEATS[lfo_div] :
+        lfoRate(P.lfo_freq, P.lfo_range, [](double freq, double fast) {
+            return fast ? interp(LFO_HZ_FAST, freq, true) : interp(LFO_HZ_SLOW, freq, true);
+        });
+    const double vhz = vibratoRate(P.vib_speed, [](double speed) { return interp(VIB_HZ, speed, true); });
+    const double nc = lfoNoiseRate, nscale = lfoNoiseScale, hpa = outputHighpass;
+#else
+    // The desktop calibration API can change these constants between render calls.
+    update_voice_rates();
     double lhz = P.lfo_range ? interp(LFO_HZ_FAST, P.lfo_freq, true) : interp(LFO_HZ_SLOW, P.lfo_freq, true);
     if (lfo_sync) lhz = bpm / 60.0 / LFO_BEATS[lfo_div];   // tempo-synced LFO: one cycle per division
     double vhz = interp(VIB_HZ, P.vib_speed, true);
     double nc = 1.0 - p800math::exp(-2 * PI * 40.0 * dt), nscale = 0.36 / 0.577 / std::sqrt(nc / (2 - nc));  // noise LFO: sd 0.36, ~40 Hz wide (m_mod_full)
     double hpa = 1.0 / (1.0 + 2 * PI * OUT_HP_HZ * dt);
+#endif
     double gain = cal ? OUT_GAIN_CAL : 0.25;
 #ifndef PRO8_SP16
     {   // VCO drift: per oscillator OU process, tau DRIFT_TAU, rms DRIFT_C (recordings/drift: 0.2-0.3 c over hours after warm-up)
@@ -1157,20 +1223,29 @@ void Engine::render(float* out, int n) {
                 update_oscillator_drift(v);
             }
 #endif
-        if (glide_p && (s & 15) == 0) {   // knob glide, every 16 samples: one-pole ~10 ms
 #ifdef PRO8_SP16
-            const double kg = knob_step;
+        if (movingCount && (s & 15) == 0) {
+            size_t remaining = 0;
+            for (size_t k = 0; k < movingCount; ++k) {
+                auto field = movingFields[k];
+                double& x = P.*field;
+                const double target = Pt.*field;
+                x += knob_step * (target - x);
+                if (std::fabs(target - x) > 0.5) movingFields[remaining++] = field;
+                else x = target;
+            }
+            movingCount = remaining;
+            update_controls();
+        }
 #else
+        if (glide_p && (s & 15) == 0) {   // knob glide, every 16 samples: one-pole ~10 ms
             const double kg = 1.0 - p800math::exp(-16.0 * dt / 0.010);
-#endif
             double* tv[64]; int m = 0; bool more = false;
             this->Pt.each_cont([&](double& x) { tv[m++] = &x; }); m = 0;
             P.each_cont([&](double& x) { double t = *tv[m++]; x += kg * (t - x); if (std::fabs(t - x) > 0.5) more = true; else x = t; });
             glide_p = more;
-#ifdef PRO8_SP16
-            update_controls();
-#endif
         }
+#endif
         double p = lfo_ph;
         switch (P.lfo_shape) {
         case 0: lfo = p < 0.5 ? 1.0 : -1.0; break;
@@ -1191,8 +1266,18 @@ void Engine::render(float* out, int n) {
         if (p800math::floor(lfo_ph * 2) != half) lfo_rand = uni(rng);
 #endif
         lfo_noise += nc * (uni(rng) * nscale - lfo_noise);
+#ifdef PRO8_SP16
+        vib = 0.0;
+        if (controls.vibratoDepth != 0.0) {
+            const double wave = vib_ph < 0.5 ? 4 * vib_ph - 1 : 3 - 4 * vib_ph;
+            vib = wave * 700.0 * controls.vibratoDepth * (P.mw_target == 1 ? wheel : 1.0);
+        }
+        vib_ph += vhz * dt;
+        if (vib_ph >= 1) vib_ph -= 1;
+#else
         double vt = vib_ph < 0.5 ? 4 * vib_ph - 1 : 3 - 4 * vib_ph; vib_ph += vhz * dt; if (vib_ph >= 1) vib_ph -= 1;
         vib = vt * 700.0 * (P.vib_amt / 65535.0) * (P.mw_target == 1 ? wheel : 1.0);   // measured 1400 c p-p at max
+#endif
         if (arp_mode && !arp_held.empty()) {
             arp_t += dt; double L = arp_step_len();
             if (arp_off_t >= 0 && arp_t >= arp_off_t && arp_note >= 0) {   // gate: the step's note ends at arp_gate of the step
@@ -1217,6 +1302,9 @@ void Engine::render(float* out, int n) {
             const double* history = dec_buf + dec_pos;
             constexpr int midpoint = DEC_TAPS / 2;
             double acc = 0;
+#if defined(__GNUC__)
+#pragma GCC unroll 47
+#endif
             for (int k = 0; k < midpoint; ++k)
                 acc += dec_h[k] * (history[k] + history[DEC_TAPS - 1 - k]);
             acc += dec_h[midpoint] * history[midpoint];
@@ -1229,15 +1317,22 @@ void Engine::render(float* out, int n) {
     };
     const int N = std::max(nvoices, pool()), S = 2 * n;
     int act[NV], na = 0;
-#ifdef PRO8_SP16
     const bool arpCanTrigger = arp_mode && !arp_held.empty();
-#endif
     for (int i = 0; i < N; ++i) {
         if (i < NV_HW && !(mask >> i & 1)) continue;
-#ifdef PRO8_SP16
         // Arpeggiator steps can start a voice inside this sample loop.
-        if (!arpCanTrigger && V[i].fenv.st == Env::Idle && V[i].audio_idle()) continue;
+        auto& v = V[i];
+        if (!arpCanTrigger && v.audio_idle()) {
+            if (v.fenv.st == Env::Idle) continue;
+#ifdef PRO8_SP16
+            if (!movingCount && v.fenv.st == Env::Release) {
+                // The silent voice can only advance its filter release until the next event.
+                for (int s = 0; s < S && v.fenv.st == Env::Release; ++s)
+                    v.fenv.tick(controls.filterRates);
+                continue;
+            }
 #endif
+        }
         act[na++] = i;
     }
 #ifndef PRO8_SP16
@@ -1251,7 +1346,13 @@ void Engine::render(float* out, int n) {
         for (int s = 0; s < S; ++s) {
             double lfo, vib; shared(s, lfo, vib);
             double mix = 0;
+#ifdef PRO8_SP16
+            const double lfoCents = controls.pitchLfoA || controls.pitchLfoB || controls.filterLfo
+                ? controls.lfoCents * (P.lfo_shape == 4 ? lfo_noise : lfo) : 0.0;
+            for (int k = 0; k < na; ++k) mix += tick_voice(V[act[k]], act[k], lfoCents, vib, lfo_pw_sm);
+#else
             for (int k = 0; k < na; ++k) mix += tick_voice(V[act[k]], act[k], lfo, lfo_noise, vib, lfo_pw_sm);
+#endif
             output(s, mix);
         }
 #ifndef PRO8_SP16

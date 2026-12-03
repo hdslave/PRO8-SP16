@@ -28,18 +28,31 @@ inline double floor(double x)
     return integral - (integral > x);
 }
 
+// Same polynomial for a reduced argument whose integer octave is zero.
+inline double exp2_fraction(double fraction)
+{
+    const double t = fraction * 0.6931471805599453094;
+    return 1 + t * (1 + t * (1.0 / 2 + t * (1.0 / 6 +
+        t * (1.0 / 24 + t * (1.0 / 120 + t * (1.0 / 720 + t * (1.0 / 5040 +
+        t * (1.0 / 40320 + t * (1.0 / 362880 + t * (1.0 / 3628800))))))))));
+}
+
 inline double exp2(double x)
 {
     if (!(x > -1021.0 && x < 1023.0)) return std::exp2(x);
-    const int exponent = static_cast<int>(p800math::floor(x + 0.5));
-    const double t = (x - exponent) * 0.6931471805599453094;
-    const double polynomial = 1 + t * (1 + t * (1.0 / 2 + t * (1.0 / 6 +
-        t * (1.0 / 24 + t * (1.0 / 120 + t * (1.0 / 720 + t * (1.0 / 5040 +
-        t * (1.0 / 40320 + t * (1.0 / 362880 + t * (1.0 / 3628800))))))))));
+    const double shifted = x + 0.5;
+    const int truncated = static_cast<int>(shifted);
+    const int exponent = truncated - (truncated > shifted);
     uint64_t raw = uint64_t(exponent + 1023) << 52;
     double scale;
     std::memcpy(&scale, &raw, sizeof scale);
-    return scale * polynomial;
+    return scale * exp2_fraction(x - exponent);
+}
+
+// Cutoff calibration and moderate filter modulation usually stay within a quarter octave.
+inline double exp2_near_zero(double x)
+{
+    return std::fabs(x) < 0.25 ? exp2_fraction(x) : p800math::exp2(x);
 }
 
 inline double log2(double x)

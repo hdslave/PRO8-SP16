@@ -74,6 +74,7 @@ public:
         p[k] = value;
         dirty |= k < 5 ? Chorus : k < 13 ? Delay : Reverb;
     }
+    bool bypassed() const { return p[0] <= 32767 && p[5] <= 32767 && p[13] <= 32767; }
     int get(int k) const { return p[k]; }
     void set_tempo(double b) {
         const double tempo = std::max(20.0, b);

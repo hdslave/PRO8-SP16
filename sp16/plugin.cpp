@@ -522,14 +522,22 @@ struct Plugin {
                 for (uint32_t i = 0; i < chunk; ++i) {
                     left[i] = std::clamp(float(left[i] * gain), -1.0f, 1.0f);
                     right[i] = std::clamp(float(right[i] * gain), -1.0f, 1.0f);
-                    quietBlock &= std::max(std::fabs(left[i]), std::fabs(right[i])) <= 1e-9f;
                 }
             } else {
                 engine.render(left, chunk);
                 for (uint32_t i = 0; i < chunk; ++i) {
                     const auto sample = std::clamp(float(left[i] * gain), -1.0f, 1.0f);
                     left[i] = right[i] = sample;
-                    quietBlock &= std::fabs(sample) <= 1e-9f;
+                }
+            }
+            if (quietBlock) {
+                // One audible sample keeps the whole 64-frame window awake.
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    const float peak = wet ? std::max(std::fabs(left[i]), std::fabs(right[i])) : std::fabs(left[i]);
+                    if (!(peak <= 1e-9f)) {
+                        quietBlock = false;
+                        break;
+                    }
                 }
             }
             frames -= chunk;

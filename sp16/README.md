@@ -44,7 +44,9 @@ qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot \
   /sdk/build-unit/conformance/sp16plugins-check --unit -j 3 build/sp16-unit/PRO8.clap
 ```
 
-Unzip the SP-16 package at the stick root. It places `PRO8.clap` in `Plugins/` and documentation in `PluginDocs/PRO8-docs/`. To create the package from the unit binary, run `sp16/package.sh build/sp16-unit/PRO8.clap build/PRO8-0.1.4-sp16.zip`.
+For the native DSP regression test, configure the preview build with `-DBUILD_TESTING=ON`, build it and run `ctest --test-dir build/sp16-preview --output-on-failure`.
+
+Unzip the SP-16 package at the stick root. It places `PRO8.clap` in `Plugins/` and documentation in `PluginDocs/PRO8-docs/`. To create the package from the unit binary, run `sp16/package.sh build/sp16-unit/PRO8.clap build/PRO8-1.1.0-sp16.zip`.
 
 ## License
 
@@ -59,3 +61,11 @@ The SP-16 build retains the calibrated oscillators, four-pole filter, 2× oversa
 Version 0.1.1 caches envelope rates, voice calibration and effects coefficients and writes the dry mono signal to both output channels after applying gain once. In Cortex-A9 emulation at 44.1 kHz, average instructions per 64-frame block with eight notes fell 22% dry, 21% with all three effects, and 19% with those effects and four sample-timed parameter changes per block, compared with 0.1.0.
 
 Version 0.1.4 reuses static oscillator pitch targets and shares identical filter modulation calculations across voices. In a 128-block comparison with 0.1.3 at 44.1 kHz, eight sustained notes used 13.3% fewer guest instructions dry, 17.9% fewer with filter LFO, chorus, delay and reverb, and 15.3% fewer with four additional sample-timed parameter edits per block. Across six factory patches, average block cost fell by 2.5% to 16.0%. Resetting a dry instance also avoids clearing unused effect buffers.
+
+Version 0.1.5 reuses filter coefficients and note velocity gains, shares more of the LFO calculation across voices and smooths only controls that are moving. In the same 128-block comparison against 0.1.4, eight sustained notes used 10.8% fewer guest instructions dry, 5.7% fewer with the filter LFO and all three effects, and 4.3% fewer with four additional sample-timed parameter edits per block. Across six factory patches, average block cost fell by 2.8% to 3.7%. The two unit builds produced bit-identical audio for all 100 factory presets and all 27 tested effects-mode combinations.
+
+Version 0.1.6 skips settled filter-control calculations and uses the existing filter polynomial directly for small tuning shifts. Once a voice is silent, its filter envelope can finish its release independently. Compared with 0.1.5, eight sustained notes used 3.82% fewer Cortex-A9 guest instructions dry, 1.95% fewer with filter LFO and all three effects, and 3.85% fewer with four additional parameter edits per block. With one note held and seven silent voices finishing long filter releases, average block cost fell by 37.3%. The unit builds produced bit-identical audio for all 100 factory presets, all 27 tested effects-mode combinations and the release-and-retrigger test.
+
+Version 1.1.0 restores live MIDI pitch-wheel response on patches that route bend to the filter with the filter envelope amount, keyboard tracking and filter LFO modulation at zero.
+
+The unit download is `PRO8-1.1.0-sp16.zip`. The Linux ARM64 preview package runs in the hdslaveOS-SP16 desktop preview. The macOS SDK preview runs in the SP-16 screen host. For a Mac DAW, use the desktop installer.

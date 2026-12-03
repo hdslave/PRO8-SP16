@@ -255,8 +255,14 @@ void Core::apply_settings() {
 }
 void Core::set_sample_rate(double sr) { std::lock_guard<std::mutex> l(m); eng.set_sample_rate(sr); fx.set_sample_rate(sr); }
 void Core::render(float* L, float* R, int n) {
-    if ((int)mono.size() < n) mono.resize(n);
     std::lock_guard<std::mutex> l(m);
+    if (fx.bypassed()) {
+        eng.render(L, n);
+        for (int i = 0; i < n; ++i)
+            L[i] = R[i] = std::clamp(static_cast<float>(L[i] * gain), -1.0f, 1.0f);
+        return;
+    }
+    if ((int)mono.size() < n) mono.resize(n);
     eng.render(mono.data(), n); fx.process(mono.data(), L, R, n);
     for (int i = 0; i < n; ++i) { L[i] = std::clamp((float)(L[i] * gain), -1.0f, 1.0f); R[i] = std::clamp((float)(R[i] * gain), -1.0f, 1.0f); }
 }

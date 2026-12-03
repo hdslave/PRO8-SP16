@@ -41,7 +41,7 @@ static Pro8Plugin* P(const clap_plugin_t* p) { return (Pro8Plugin*)p->plugin_dat
 // ---------------------------------------------------------------- descriptor
 static const char* FEATURES[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 static const clap_plugin_descriptor_t DESC = {CLAP_VERSION, "com.mtzvfilm.pro8", "PRO8", "mtzvfilm", "https://instagram.com/mtzv_film", "", "",
-                                              "1.0.3", "8-voice analog polysynth", FEATURES};
+                                              PRO8_VERSION, "8-voice analog polysynth", FEATURES};
 
 // ---------------------------------------------------------------- audio / note ports
 static uint32_t ap_count(const clap_plugin_t*, bool is_input) { return is_input ? 0 : 1; }

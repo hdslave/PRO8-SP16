@@ -4,11 +4,12 @@
 # Security > Open Anyway). Files installed by the installer carry no quarantine flag, so the plugins load in the DAW.
 set -e
 cd "$(dirname "$0")"
-V=1.0.3; OUT=build/out; W=build/pkg; rm -rf $W; mkdir -p $W
+V=$(cat ../VERSION); OUT=build/out; W=build/pkg; rm -rf $W; mkdir -p $W
 for f in clap:CLAP:PRO8.clap vst3:VST3:PRO8.vst3 au:Components:PRO8.component; do
     id=${f%%:*}; rest=${f#*:}; dir=${rest%%:*}; b=${rest#*:}
     mkdir -p $W/root_$id/Library/Audio/Plug-Ins/$dir
     ditto $OUT/$b $W/root_$id/Library/Audio/Plug-Ins/$dir/$b
+    codesign --force --sign - --timestamp=none "$W/root_$id/Library/Audio/Plug-Ins/$dir/$b"
     pkgbuild --analyze --root $W/root_$id $W/comp_$id.plist >/dev/null
     plutil -replace 0.BundleIsRelocatable -bool NO $W/comp_$id.plist            # always install to /Library/Audio/Plug-Ins
     pkgbuild --root $W/root_$id --component-plist $W/comp_$id.plist --identifier com.mtzvfilm.pro8.$id --version $V \

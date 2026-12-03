@@ -48,11 +48,11 @@ struct Memo2 { double a = std::nan(""), b = 0, out = 0; template <class F> doubl
 struct Voice {
     int note = -1, vel = 0; bool gate = false; uint32_t age = 0;
 #ifdef PRO8_SP16
-    double velocityCurve = 0, velocity = 0;
+    double velocityCurve = 0, velocity = 0, ampVelocityGain = 1, filterVelocityGain = 1;
     double cachedPitch = std::nan(""), pitchCents = 0, oscDeviationA = 0, oscDeviationB = 0, pitchCorrection = 0;
-    Memo2 warpedCutoff;
+    double keytrackOctaves = 0, keytrackCorrection = 0;
     struct FilterCoefficients {
-        double hz = std::nan("");
+        double oct = std::nan(""), knob = 0, hz = std::nan("");
         double gl = 0, gq = 0, h1 = 0, ain = 0, g = 0, g2 = 0, a = 0, kSlope = 0;
     } filter;
 #endif
@@ -82,14 +82,14 @@ struct Voice {
     uint64_t rs = 1;                                    // own noise generator (xorshift64*): voices share no state -> render on several cores
     double rnd() {
         rs ^= rs >> 12; rs ^= rs << 25; rs ^= rs >> 27;
-        const uint64_t bits = (rs * 2685821657736338717ULL) >> 11;
+        const uint64_t product = rs * 2685821657736338717ULL;
 #ifdef PRO8_SP16
-        // The 53-bit value is exact as two native 32-bit VFP conversions.
-        const double value = double(uint32_t(bits >> 32)) * 4294967296.0 + double(uint32_t(bits));
+        // Discard the same eleven low bits before combining the two native words.
+        const double value = double(uint32_t(product >> 32)) * 0x1p32 + double(uint32_t(product) & 0xfffff800U);
+        return value * 0x1p-63 - 1.0;
 #else
-        const double value = double(bits);
+        return double(product >> 11) * (2.0 / 9007199254740992.0) - 1.0;
 #endif
-        return value * (2.0 / 9007199254740992.0) - 1.0;
     }
     double nz = 0;                                      // noise source low-pass state
     double hfa = 0, hfb = 0;                            // VCO high-pitch rolloff states
@@ -118,11 +118,25 @@ public:
     // smooth = a knob move: continuous values glide (~10 ms, like turning a pot), switches change at once; else (program
     // change) everything is instant
     void set_patch(const Patch& p, bool smooth = false) {
+#ifdef PRO8_SP16
+        Pt = p;
+        movingCount = 0;
+        if (smooth) {
+            Patch next = p; // switches take effect now; keep the current position of moving knobs
+            for (auto field : Patch::continuousFields) {
+                if (P.*field == p.*field) continue;
+                next.*field = P.*field;
+                movingFields[movingCount++] = field;
+            }
+            P = next;
+        } else {
+            P = p;
+        }
+        controls_dirty = true;
+#else
         if (!smooth) { P = p; Pt = p; glide_p = false; }
         else { Patch keep = P; P = p; double* d[64]; int n = 0; keep.each_cont([&](double& x) { d[n++] = &x; }); n = 0;
                P.each_cont([&](double& x) { x = *d[n++]; }); Pt = p; glide_p = true; }
-#ifdef PRO8_SP16
-        controls_dirty = true;
 #endif
         change_arp_mode(arp_ui_mode >= 0 ? arp_ui_mode : p.arp);
     }
@@ -172,8 +186,10 @@ public:
 #endif
 
 private:
+#ifdef PRO8_SP16
+    double tick_voice(Voice& v, int idx, double lfoCents, double vib, double lfo_pw);
+#else
     double tick_voice(Voice& v, int idx, double lfo, double lfo_noise, double vib, double lfo_pw);
-#ifndef PRO8_SP16
     struct Pool; Pool* pool_ = nullptr; int nthreads = -1;   // voice workers (multi-core)
     std::vector<double> sh_lfo, sh_ln, sh_vib, sh_pw, vbuf;   // per-block shared modulation and per-voice output
 #endif
@@ -189,23 +205,32 @@ private:
 #endif
     int dec_pos = 0;
     double lp1_b = 1, lp1_a = 0, lp1_x = 0, lp1_y = 0, bq_b0 = 1, bq_b1 = 0, bq_b2 = 0, bq_a1 = 0, bq_a2 = 0, bq_z1 = 0, bq_z2 = 0;
-    Patch P, Pt;                                      // current (gliding) and target patch
-    bool glide_p = false;
-#ifdef PRO8_SP16
-    uint32_t control_frame = 0;
-    double drift_a_step = 0, drift_b_step = 0, knob_step = 0;
-    double tuning_expression = 0;
+    void update_voice_rates();
     double cv_step = 0, amp_step = 0, filter_step = 0, mixer_step = 0, ring_g = 0;
     double resonance_hp = 0, ring_width = 0, ring_divisor = 1;
+    Patch P, Pt;                                      // current (gliding) and target patch
+#ifndef PRO8_SP16
+    bool glide_p = false;
+#else
+    std::array<Patch::ContinuousField, std::size(Patch::continuousFields)> movingFields{};
+    size_t movingCount = 0;
+    uint32_t control_frame = 0;
+    double lfoNoiseRate = 0, lfoNoiseScale = 0, outputHighpass = 0;
+    Memo2 lfoRate;
+    Memo vibratoRate;
+    double drift_a_step = 0, drift_b_step = 0, knob_step = 0;
+    double tuning_expression = 0;
     struct PatchControls {
         std::array<double, 7> ampInputs{}, filterInputs{};
         Env::Rates ampRates, filterRates;
         double filterReleaseTime;
         double widthA, widthB, pitchA, pitchB, fineB, mixA, mixB, resonance, modDelay;
-        double pwmAmount, lfoCents, ampVelocity, filterVelocity, filterEnv, cutoff, warp, cutoffLevel;
-        double polyEnv, polyPitch, polyFilter, noiseLevel, keytrack;
+        double vibratoDepth, pwmAmount, lfoCents, ampVelocity, filterVelocity, filterEnv, cutoff, warp, cutoffLevel;
+        double cutoffKnob = std::nan("");
+        double polyEnv, polyPitch, polyFilter, noiseLevel, keytrack, filterBend, filterPressure;
         int keyReference;
-        bool pitchLfoA, pitchLfoB, pulseLfo, filterLfo, dynamicPitch;
+        double fixedFilterOctaves;
+        bool pitchLfoA, pitchLfoB, pulseLfo, filterLfo, dynamicPitch, fixedFilterCV;
     } controls{};
     struct VoiceCharacter {
         double cutoffScale = 1.0, cutoffSlope = 0.0, resonance = 1.0;
@@ -214,6 +239,10 @@ private:
     Memo2 oscPitchA, oscPitchB, sharedWarp;
     bool controls_dirty = true;
     void update_controls();
+    void update_filter_bend();
+    void update_velocity(Voice& voice) const;
+    void update_keytrack(Voice& voice) const;
+    void update_filter(Voice& voice, int index, double oct);
     Voice::PitchTargets oscillator_targets(const Voice& v, int index, double vibrato, double lfoCents) const;
     void invalidate_pitch_targets() { for (auto& voice : V) voice.cachedSlot = Voice::uncachedSlot; }
     void update_oscillator_drift(Voice& voice) const;

@@ -7,10 +7,12 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET 11.0 CACHE STRING "")
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 # Windows: static MSVC runtime, so the plugin needs no Visual C++ Redistributable
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" PRO8_VERSION LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION")
 if(APPLE)
-    project(pro8 VERSION 1.0.3 LANGUAGES C CXX OBJC OBJCXX)
+    project(pro8 VERSION ${PRO8_VERSION} LANGUAGES C CXX OBJC OBJCXX)
 else()
-    project(pro8 VERSION 1.0.3 LANGUAGES C CXX)
+    project(pro8 VERSION ${PRO8_VERSION} LANGUAGES C CXX)
 endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -43,7 +45,7 @@ if(APPLE)
     target_link_libraries(pro8-impl PUBLIC clap "-framework Cocoa" "-framework WebKit" "-framework UniformTypeIdentifiers")
     target_compile_options(pro8-impl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc> -O2)
     set(PRO8_FORMATS CLAP VST3 AUV2)
-    set(PRO8_COPY TRUE)
+    option(PRO8_COPY "Install local desktop bundles after building" ON)
 elseif(WIN32)
     # WebView2 SDK (headers + static loader) from NuGet; or point WEBVIEW2_DIR at an unpacked Microsoft.Web.WebView2 package
     set(WEBVIEW2_VERSION "1.0.2903.40" CACHE STRING "Microsoft.Web.WebView2 NuGet package version")
@@ -83,6 +85,8 @@ else()
     message(FATAL_ERROR "PRO8 builds on macOS and Windows (the panel needs WKWebView or WebView2)")
 endif()
 
+target_compile_definitions(pro8-impl PRIVATE PRO8_VERSION="${PROJECT_VERSION}")
+
 make_clapfirst_plugins(
     TARGET_NAME pro8
     IMPL_TARGET pro8-impl
@@ -105,6 +109,10 @@ if(APPLE)
     # clap-wrapper does not copy RESOURCE_DIRECTORY into the AUv2 bundle (yet): do it here, into the built and the installed copy
     add_custom_command(TARGET pro8_auv2 POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${RES} $<TARGET_BUNDLE_DIR:pro8_auv2>/Contents/Resources
-        COMMAND ${CMAKE_COMMAND} -E copy_directory ${RES} $ENV{HOME}/Library/Audio/Plug-Ins/Components/PRO8.component/Contents/Resources
         COMMENT "PRO8: resources into the AU bundle")
+    if(PRO8_COPY)
+        add_custom_command(TARGET pro8_auv2 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory ${RES} "$ENV{HOME}/Library/Audio/Plug-Ins/Components/PRO8.component/Contents/Resources"
+            VERBATIM)
+    endif()
 endif()

@@ -23,10 +23,18 @@ struct Patch {
     uint8_t unison_pattern[7] = {0, 0, 0, 0, 0, 0, 0};
     char name[17] = {0};
 
-    template <class F> void each_cont(F f) {   // every continuous field
-        double* v[] = {&freq_a, &vol_a, &pw_a, &freq_b, &vol_b, &pw_b, &fine_b, &cutoff, &res, &fenv_amt, &fe_a, &fe_d, &fe_s, &fe_r, &ae_a, &ae_d, &ae_s, &ae_r,
-                       &pm_env, &pm_oscb, &lfo_freq, &lfo_amt, &glide, &amp_vel, &filt_vel, &mod_delay, &vib_speed, &vib_amt, &detune, &noise, &vca_at, &vcf_at, &lfo_at, &pitch_range};
-        for (double* x : v) f(*x);
+    using ContinuousField = double Patch::*;
+    inline static constexpr ContinuousField continuousFields[] = {
+        &Patch::freq_a, &Patch::vol_a, &Patch::pw_a, &Patch::freq_b, &Patch::vol_b,
+        &Patch::pw_b, &Patch::fine_b, &Patch::cutoff, &Patch::res, &Patch::fenv_amt,
+        &Patch::fe_a, &Patch::fe_d, &Patch::fe_s, &Patch::fe_r, &Patch::ae_a,
+        &Patch::ae_d, &Patch::ae_s, &Patch::ae_r, &Patch::pm_env, &Patch::pm_oscb,
+        &Patch::lfo_freq, &Patch::lfo_amt, &Patch::glide, &Patch::amp_vel, &Patch::filt_vel,
+        &Patch::mod_delay, &Patch::vib_speed, &Patch::vib_amt, &Patch::detune, &Patch::noise,
+        &Patch::vca_at, &Patch::vcf_at, &Patch::lfo_at, &Patch::pitch_range
+    };
+    template <class F> void each_cont(F f) {
+        for (auto field : continuousFields) f(this->*field);
     }
     static uint16_t u16(const uint8_t* d, int o) { return (uint16_t)(d[o] | (d[o + 1] << 8)); }
 

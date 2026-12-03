@@ -1,0 +1,71 @@
+name: Windows release
+on:
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: free-audio/clap
+          ref: 29ffcc273be7c7c651f6c9953b99e69700e2387a
+          path: plugin/third_party/clap
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: free-audio/clap-wrapper
+          ref: c3a2531a5e66572b4246fc64271e2103d0de37bb
+          path: plugin/third_party/clap-wrapper
+          persist-credentials: false
+      - name: Configure x64 desktop plug-ins
+        run: cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A x64
+      - name: Build and package
+        run: |
+          cmake --build plugin/build --config Release --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./plugin/make_zip_win.ps1
+      - name: Compare multivoice stereo output to 1.0.3
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          mkdir reference
+          git archive -o baseline.tar f475b3468254104ac3e345bf94df30a9ed79e415 dsp core/basic_patch.h || exit /b 1
+          tar -xf baseline.tar -C reference || exit /b 1
+          cl /nologo /EHsc /std:c++17 /O2 /utf-8 /D_USE_MATH_DEFINES /Ireference\dsp /Ireference\core plugin\tests\desktop_render.cpp reference\dsp\p800_engine.cpp /Fe:reference-render.exe || exit /b 1
+          reference-render.exe reference.raw || exit /b 1
+          cl /nologo /EHsc /std:c++17 /O2 /utf-8 /D_USE_MATH_DEFINES /Idsp /Icore plugin\tests\desktop_render.cpp dsp\p800_engine.cpp /Fe:candidate-render.exe || exit /b 1
+          candidate-render.exe candidate.raw || exit /b 1
+          fc /b reference.raw candidate.raw >nul || exit /b 1
+      - name: Validate packaged CLAP and VST3
+        run: |
+          $version = (Get-Content -Raw VERSION).Trim()
+          $stem = "PRO8-$version-windows-x64"
+          Expand-Archive "plugin/build/$stem.zip" -DestinationPath "$env:RUNNER_TEMP/package"
+          $package = "$env:RUNNER_TEMP/package/$stem"
+          $archive = "$env:RUNNER_TEMP/clap-validator.zip"
+          Invoke-WebRequest https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-windows.zip -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne 'd935c3af0a45c3911ea2e900f4aa5d6709dac82bb485f0c4ce28648ab2cd0c10') { throw 'Unexpected validator checksum' }
+          Expand-Archive $archive -DestinationPath "$env:RUNNER_TEMP/clap-validator"
+          $clap = (Get-ChildItem "$env:RUNNER_TEMP/clap-validator" -Recurse -Filter clap-validator.exe).FullName
+          & $clap validate "$package/PRO8.clap"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S plugin/build/cpm/vst3sdk -B build/validator -G "Visual Studio 17 2022" -A x64 -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/validator --config Release --target validator --parallel 4
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $validator = (Get-ChildItem build/validator -Recurse -Filter validator.exe | Select-Object -First 1).FullName
+          & $validator "$package/PRO8.vst3"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PRO8-windows-x64
+          path: plugin/build/PRO8-*-windows-x64.zip
+          if-no-files-found: error
