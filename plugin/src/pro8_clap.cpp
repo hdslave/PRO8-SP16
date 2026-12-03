@@ -98,7 +98,18 @@ static const clap_plugin_gui_t GUI = {gui_supported, gui_preferred, gui_create, 
                                       gui_get_resize_hints, gui_adjust_size, gui_set_size, gui_set_parent, gui_set_transient, gui_suggest_title, gui_show, gui_hide};
 
 // ---------------------------------------------------------------- plugin
-static bool pl_init(const clap_plugin_t* p) { P(p)->core = new pro8::Core(true); return true; }
+static bool pl_init(const clap_plugin_t* p) {
+    // Hosts can scan the descriptor without reading or seeding the user preset library.
+#ifdef __APPLE__
+    pro8::library_init([](int bank, std::vector<uint8_t>& d) {
+        std::ifstream f(fs::u8path(resources_dir()) / "banks" / (std::string(1, (char)('A' + bank)) + ".syx"), std::ios::binary); if (!f) return false;
+        d.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()); return true; });
+#else
+    pro8::library_init([](int bank, std::vector<uint8_t>& d) { return pro8_embedded_bank(bank, d); });
+#endif
+    P(p)->core = new pro8::Core(true);
+    return true;
+}
 static void pl_destroy(const clap_plugin_t* p) { Pro8Plugin* pl = P(p); pro8gui::destroy(pl->view); pl->view = nullptr; delete pl->core; delete pl; }
 static bool pl_activate(const clap_plugin_t* p, double sr, uint32_t, uint32_t) { P(p)->core->set_sample_rate(sr); return true; }
 static void pl_deactivate(const clap_plugin_t*) {}
@@ -176,12 +187,8 @@ bool pro8_entry_init(const char* plugin_path) {
     while (!b.empty() && b.has_parent_path() && b != b.parent_path()) {
         auto e = b.extension().u8string(); if (e == ".clap" || e == ".vst3" || e == ".component") break; b = b.parent_path(); }
     resources_dir() = (b / "Contents" / "Resources").u8string();
-    pro8::library_init([](int bank, std::vector<uint8_t>& d) {
-        std::ifstream f(fs::u8path(resources_dir()) / "banks" / (std::string(1, (char)('A' + bank)) + ".syx"), std::ios::binary); if (!f) return false;
-        d.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()); return true; });
 #else
-    (void)plugin_path;   // Windows: ui.html and the seed banks are compiled in (pro8_embedded.h)
-    pro8::library_init([](int bank, std::vector<uint8_t>& d) { return pro8_embedded_bank(bank, d); });
+    (void)plugin_path;
 #endif
     return true;
 }

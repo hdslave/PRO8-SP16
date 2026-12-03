@@ -163,7 +163,7 @@ static std::string fmt(const char* f, ...) {
 }
 
 // ---------------------------------------------------------------- library (shared by all instances)
-// function-local statics: the AU wrapper calls library_init from a global constructor, before this file's globals exist
+// Shared preset data is initialized on first use by any plug-in instance.
 static std::mutex& lib_mutex() { static std::mutex m; return m; }
 static std::map<int, std::vector<uint8_t>>& lib_patches() { static std::map<int, std::vector<uint8_t>> m; return m; }   // bank * 100 + slot -> patch
 static std::map<int, FxVals>& lib_fx() { static std::map<int, FxVals> m; return m; }

@@ -6,6 +6,8 @@ PRO8 ports mtzvfilm's two-oscillator analog polysynth to hdslaveOS-SP16 as a ste
 
 In hdslaveOS-SP16, make a **PLUGIN** track, choose **PRO8** from **SELECT PLUGIN**, then select **OPEN UI**. Tap any bank to assign its six parameters to the six knobs. Turn the big selector to cycle through banks and press it to return to Play. The host's bottom strip follows the active bank.
 
+For an external keyboard, use a host with [plug-in track MIDI routing](https://github.com/hdslave/hdslaveOS-SP16/commit/189e3222ad9ba73e7b19ea0843a14595e66d8a96). Enable the input under **MIDI PORTS**, choose **INSTRUMENT** under **CONTROLLERS**, and enable **NOTE/CC** under **UTILITY → MIDI → PROJECT SETTING (MIDI IN)**. Assign the keyboard channel to the instrument track in **CHANNEL MAPPING**. Eight notes can sound together.
+
 The red key marks the active bank. The two-digit **BANK** window follows the selector, and **PROGRAM** shows the factory slot and patch name. The six red displays line up with the encoders. For bipolar controls the meter grows left or right from its center.
 
 | Play | Shape and motion | Expression and effects |

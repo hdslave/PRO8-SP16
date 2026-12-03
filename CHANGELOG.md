@@ -4,6 +4,7 @@
 
 - Added the hdslaveOS-SP16 instrument with eight-voice track MIDI, 100 factory patches and 18 six-knob pages on the black-metal and red digital panel. Filter-only pitch bend follows the wheel even when the other filter modulation sources are off.
 - Reduced per-voice DSP calculations on desktop and SP-16. Desktop rendering also skips fully idle voices and takes a direct stereo output path with all effects bypassed. Existing desktop projects retain their plug-in IDs and polyphony settings.
+- Desktop plug-in scans can read the descriptor without touching the user preset directory. The first instrument instance still loads the same factory and user banks.
 - Fixed non-finite desktop output at low host sample rates by keeping the output filters below the internal Nyquist frequency.
 
 ## 1.0.3 — 2026-11-27
