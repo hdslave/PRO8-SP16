@@ -8,11 +8,13 @@ set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 # Windows: static MSVC runtime, so the plugin needs no Visual C++ Redistributable
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" PRO8_VERSION LIMIT_COUNT 1)
+# CMake and platform bundle metadata require a numeric version.
+string(REGEX REPLACE "-.*$" "" PRO8_BUNDLE_VERSION "${PRO8_VERSION}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION")
 if(APPLE)
-    project(pro8 VERSION ${PRO8_VERSION} LANGUAGES C CXX OBJC OBJCXX)
+    project(pro8 VERSION ${PRO8_BUNDLE_VERSION} LANGUAGES C CXX OBJC OBJCXX)
 else()
-    project(pro8 VERSION ${PRO8_VERSION} LANGUAGES C CXX)
+    project(pro8 VERSION ${PRO8_BUNDLE_VERSION} LANGUAGES C CXX)
 endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -85,7 +87,7 @@ else()
     message(FATAL_ERROR "PRO8 builds on macOS and Windows (the panel needs WKWebView or WebView2)")
 endif()
 
-target_compile_definitions(pro8-impl PRIVATE PRO8_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(pro8-impl PRIVATE PRO8_VERSION="${PRO8_VERSION}")
 
 make_clapfirst_plugins(
     TARGET_NAME pro8

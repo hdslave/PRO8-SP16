@@ -35,8 +35,9 @@ elseif ($wv) {
 } else { Write-Warning "WebView2 SDK LICENSE.txt not found under build\_deps: add it to THIRD_PARTY_LICENSES.txt by hand" }
 Set-Content -Path (Join-Path $stage "THIRD_PARTY_LICENSES.txt") -Value $tpl -Encoding UTF8
 
+$releaseLabel = if ($V.Contains('-')) { "$V (work in progress)" } else { $V }
 @"
-PRO8 $V for Windows (x64) - 8-voice analog polysynth, VST3 + CLAP
+PRO8 $releaseLabel for Windows (x64) - 8-voice analog polysynth, VST3 + CLAP
 DSP by mtzvfilm - ig: mtzv_film - https://github.com/mtzvfilm/PRO8
 
 Install

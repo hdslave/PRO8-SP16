@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" PRO8_VERSION LIMIT_COUNT 1)
+# CMake and platform bundle metadata require a numeric version.
+string(REGEX REPLACE "-.*$" "" PRO8_BUNDLE_VERSION "${PRO8_VERSION}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION")
-project(PRO8_SP16 VERSION ${PRO8_VERSION} LANGUAGES C CXX)
+project(PRO8_SP16 VERSION ${PRO8_BUNDLE_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,7 +30,7 @@ add_custom_command(OUTPUT "${plate}"
 sp16plugins_add_plugin(PRO8 plugin.cpp parameters.cpp screen.cpp canvas.cpp
                       ../dsp/p800_engine.cpp "${embedded}" "${plate}")
 target_include_directories(PRO8 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_compile_definitions(PRO8 PRIVATE PRO8_SP16=1 PRO8_SP16_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(PRO8 PRIVATE PRO8_SP16=1 PRO8_SP16_VERSION="${PRO8_VERSION}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(PRO8 PRIVATE -Wall -Wextra -ffp-contract=off -fno-math-errno)
 endif()

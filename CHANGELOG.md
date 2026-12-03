@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 Beta 1 — 2026-12-03 (work in progress)
+
+- Reduced eight-voice SP-16 processing cost by 5.95–6.81% across dry, effects, and automation benchmarks against 1.1.0 in Cortex-A9 emulation. Physical SP-16 performance is awaiting verification.
+- Added regression tests for pitch boundaries, deterministic voice noise, modulation phase and uneven audio callback sizes.
+
 ## 1.1.0 — 2026-12-03
 
 - Added the hdslaveOS-SP16 instrument with eight-voice track MIDI, 100 factory patches and 18 six-knob pages on the black-metal and red digital panel. Filter-only pitch bend follows the wheel even when the other filter modulation sources are off.
