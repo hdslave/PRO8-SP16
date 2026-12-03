@@ -12,6 +12,7 @@
 #endif
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include "p800_math.h"
 #include <string>
 #include "p800_tables.h"
@@ -179,7 +180,7 @@ Engine::Engine(double s) {
     u_tune = TUNE_C;
     set_sample_rate(s);
     std::mt19937 rng_x(4321);   // voices 9..64 draw from their own generator: the 8-voice random sequence stays as it was
-    for (int i = 0; i < NV; ++i) { Voice& v = V[i]; auto& g = i < NV_HW ? rng : rng_x; v.a.ph = (uni(g) + 1) / 2; v.b.ph = (uni(g) + 1) / 2; v.fenv.start = 0.0; v.fenv.under = 0.0; v.aenv.start = AMP_ATT_START; }   // filter env: no attack start offset (poly-mod env takes)
+    for (int i = 0; i < NV; ++i) { Voice& v = V[i]; auto& g = i < NV_HW ? rng : rng_x; v.a.ph = (uni(g) + 1) / 2; v.b.ph = (uni(g) + 1) / 2; v.envelopes.fenv.start = 0.0; v.envelopes.fenv.under = 0.0; v.envelopes.aenv.start = AMP_ATT_START; }   // filter env: no attack start offset (poly-mod env takes)
     for (int i = 0; i < NV; ++i) V[i].rs = 0x9E3779B97F4A7C15ULL * (uint64_t)(i + 1);
 }
 #ifndef PRO8_SP16
@@ -504,7 +505,7 @@ void Engine::start_voice(int i, int note, int vel, double interval, bool from_ze
     double target = note + interval;
     bool had = v.note >= 0;
     if (!had && last_pitch >= 0) { v.pitch = last_pitch; had = true; }   // a voice that never played glides from the last note played
-    if (v.aenv.st == Env::Idle && !v.gate) {   // the 3340s run all the time: a silent voice's oscillators are somewhere in their cycle
+    if (v.envelopes.aenv.st == Env::Idle && !v.gate) {   // the 3340s run all the time: a silent voice's oscillators are somewhere in their cycle
         v.a.ph = (uni(rng) + 1) / 2; v.b.ph = (uni(rng) + 1) / 2;
     }
     v.note = note; v.vel = vel; v.gate = true; v.age = ++clock; v.interval = interval; v.t_on = 0;
@@ -524,7 +525,7 @@ void Engine::start_voice(int i, int note, int vel, double interval, bool from_ze
     if (!had || T <= 0) { v.pitch = target; v.glide_rate = 0; }
     else if (P.glide_mode == 0) v.glide_rate = std::fabs(target - v.pitch) / T;
     else v.glide_rate = 12.0 / T;
-    v.aenv.gate_on(from_zero); v.fenv.gate_on(from_zero);
+    v.envelopes.aenv.gate_on(from_zero); v.envelopes.fenv.gate_on(from_zero);
 }
 
 // clock divisions in beats (quarter = 1), OB-6 style: HALF, QTR, 8th D, 8th, 8th S, 8th T, 16th, 16th S, 16th T, 32nd
@@ -538,7 +539,7 @@ double Engine::arp_step_len() const {
     return b;
 }
 void Engine::arp_step() {
-    if (arp_note >= 0) { int n = arp_note; arp_note = -1; for (auto& v : V) if (v.gate && v.note == n) { v.gate = false; v.aenv.gate_off(); v.fenv.gate_off(); } }
+    if (arp_note >= 0) { int n = arp_note; arp_note = -1; for (auto& v : V) if (v.gate && v.note == n) { v.gate = false; v.envelopes.aenv.gate_off(); v.envelopes.fenv.gate_off(); } }
     if (arp_held.empty()) return;
 #ifdef PRO8_SP16
     std::array<int, 128> base;
@@ -596,13 +597,13 @@ void Engine::uni_play(int n, int vel) {
             if (!on(i)) continue;
             int iv = j >= uni_n || i >= NV_HW ? 0xFF : j == 0 ? 0 : (j - 1 < 7 ? P.unison_pattern[j - 1] : 0xFF);   // uni_n voices stack
             ++j;
-            if (iv == 0xFF) { V[i].gate = false; V[i].aenv.gate_off(); V[i].fenv.gate_off(); continue; }
+            if (iv == 0xFF) { V[i].gate = false; V[i].envelopes.aenv.gate_off(); V[i].envelopes.fenv.gate_off(); continue; }
             V[i].uslot = i % NV_HW; start_voice(i, n, vel, iv, false);
         }
 }
 void Engine::note_on_poly(int n, int vel) {
     if (P.unison && poly_uni) {   // POLY UNISON: every note gets its own stack of uni_n voices (pattern intervals, detune fan by slot)
-        for (auto& v : V) if (v.gate && v.note == n) { v.gate = false; v.aenv.gate_off(); v.fenv.gate_off(); }
+        for (auto& v : V) if (v.gate && v.note == n) { v.gate = false; v.envelopes.aenv.gate_off(); v.envelopes.fenv.gate_off(); }
         for (int k = 0; k < uni_n; ++k) {
             int iv = k == 0 ? 0 : (k - 1 < 7 ? P.unison_pattern[k - 1] : 0xFF);
             if (iv == 0xFF) continue;
@@ -661,10 +662,10 @@ void Engine::note_off(int n) {
     }
     if (sustain_pedal) return;
     for (auto& v : V)
-        if (v.gate && (v.note == n || v.pend_note == n)) { v.gate = false; v.pend_note = -1; v.aenv.gate_off(); v.fenv.gate_off(); }
+        if (v.gate && (v.note == n || v.pend_note == n)) { v.gate = false; v.pend_note = -1; v.envelopes.aenv.gate_off(); v.envelopes.fenv.gate_off(); }
 }
 void Engine::all_notes_off() {
-    for (auto& v : V) { v.gate = false; v.pend_note = -1; v.aenv.gate_off(); v.fenv.gate_off(); }
+    for (auto& v : V) { v.gate = false; v.pend_note = -1; v.envelopes.aenv.gate_off(); v.envelopes.fenv.gate_off(); }
     for (auto& k : keys) k = false;
     uni_held.clear(); mono_held.clear();
 #ifdef PRO8_SP16
@@ -690,9 +691,9 @@ void Engine::choke(int key) {
         const auto noise = v.rs;
         v = Voice{};
         v.rs = noise;
-        v.fenv.start = 0.0;
-        v.fenv.under = 0.0;
-        v.aenv.start = AMP_ATT_START;
+        v.envelopes.fenv.start = 0.0;
+        v.envelopes.fenv.under = 0.0;
+        v.envelopes.aenv.start = AMP_ATT_START;
     }
 }
 
@@ -700,8 +701,8 @@ bool Engine::sounding(int key) const {
     for (int i = 0; i < pool(); ++i) {
         const auto& v = V[i];
         if ((key < 0 || key == v.note || key == v.pend_note) &&
-            (v.gate || v.aenv.st != Env::Idle || v.steal > 0 || v.cv_as >= 1e-6 ||
-             std::fabs(v.rbp) + std::fabs(v.rlp) >= 1e-6)) return true;
+            (v.gate || v.envelopes.aenv.st != Env::Idle || v.steal > 0 || v.envelopes.cv_as >= 1e-6 ||
+             std::fabs(v.envelopes.rbp) + std::fabs(v.envelopes.rlp) >= 1e-6)) return true;
     }
     return false;
 }
@@ -727,7 +728,7 @@ void Engine::change_arp_mode(int m) {
     if ((m != 0) == (arp_mode != 0)) { arp_mode = m; return; }   // only the pattern changed
     // switching on: the voices of the held keys stop and the keys become the arpeggio; switching off: the arpeggio stops
     // (before, note-offs went to the other path and those voices sounded forever)
-    for (auto& v : V) if (v.gate) { v.gate = false; v.pend_note = -1; v.aenv.gate_off(); v.fenv.gate_off(); }
+    for (auto& v : V) if (v.gate) { v.gate = false; v.pend_note = -1; v.envelopes.aenv.gate_off(); v.envelopes.fenv.gate_off(); }
     arp_note = -1; arp_off_t = -1; arp_held.clear(); mono_held.clear(); uni_held.clear();
     arp_mode = m;
     if (arp_mode) for (int k = 0; k < 128; ++k) if (keys[k]) note_on(k, arp_vel);
@@ -744,7 +745,7 @@ void Engine::sustain_release() {
         return;
     }
     for (auto& v : V)
-        if (v.gate && v.note >= 0 && !keys[v.note & 127]) { v.gate = false; v.pend_note = -1; v.aenv.gate_off(); v.fenv.gate_off(); }
+        if (v.gate && v.note >= 0 && !keys[v.note & 127]) { v.gate = false; v.pend_note = -1; v.envelopes.aenv.gate_off(); v.envelopes.fenv.gate_off(); }
 }
 
 void Engine::midi(uint8_t st, uint8_t d1, uint8_t d2) {
@@ -811,26 +812,105 @@ double Engine::osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, doub
     return y;
 }
 
+inline double Engine::smooth_amplitude(EnvelopeState& v, double ae, bool gate) const {
+    v.vca_sm += (ae - v.vca_sm) * vca_c;
+    v.cv_amp += (v.vca_sm - v.cv_amp) * cv_step;
+    return ring_amplitude(v, slew_amplitude(v), gate);
+}
+
+inline double Engine::slew_amplitude(EnvelopeState& v) const {
+    double ae = v.cv_amp;
+    if (ASLEW_TAU > 0) {
+        v.cv_as += (ae - v.cv_as) * amp_step;
+        const double delta = ae - v.cv_as;
+        if (delta > ASLEW_V) v.cv_as = ae - ASLEW_V;
+        else if (delta < -ASLEW_V) v.cv_as = ae + ASLEW_V;
+        ae = std::max(0.0, v.cv_as);
+    }
+    return ae;
+}
+
+inline double Engine::ring_amplitude(EnvelopeState& v, double ae, bool gate) const {
+    if (VCA_RING_K != 0) {   // VCA CV rings slightly after fast moves (m_env_full: dip + bump -35..-50 dB after decay/release, ~0.7 s period); clamped at 0
+        const double g = ring_g;
+        double hp = (ae - ring_width * v.rbp - v.rlp) / ring_divisor;
+        double b = g * hp + v.rbp, l = g * b + v.rlp;
+        v.rbp = g * hp + b; v.rlp = g * b + l;
+        if (std::fabs(v.rbp) + std::fabs(v.rlp - ae) < 1e-7) { v.rbp = 0; v.rlp = ae; }
+        if (v.aenv.st != Env::Attack) ae = std::max(0.0, ae + VCA_RING_K * b);   // only after falls (where it was measured); on a slow attack it clamped the VCA shut for the first ~50 ms
+        if (v.aenv.st == Env::Idle && !gate && std::fabs(v.rbp) < 1e-6) { v.rbp = 0; v.rlp = 0; }
+    }
+    return ae;
+}
+
+#ifdef PRO8_SP16
+bool EnvelopeState::matches(const EnvelopeState& other) const {
+    const auto same = [](double a, double b) { return std::memcmp(&a, &b, sizeof a) == 0; };
+    const auto sameEnv = [&](const Env& a, const Env& b) {
+        return a.st == b.st && same(a.lv, b.lv) && same(a.start, b.start) && same(a.under, b.under);
+    };
+    return same(rbp, other.rbp) && same(rlp, other.rlp) && same(cv_as, other.cv_as) &&
+           same(vca_sm, other.vca_sm) && same(cv_amp, other.cv_amp) &&
+           sameEnv(aenv, other.aenv) && sameEnv(fenv, other.fenv);
+}
+
+inline Engine::EnvelopeLevels Engine::tick_envelopes(EnvelopeState& state, bool gate) const {
+    const double amp = std::max(0.0, state.aenv.tick(controls.ampRates));
+    return {smooth_amplitude(state, amp, gate), std::max(0.0, state.fenv.tick(controls.filterRates))};
+}
+
+void Engine::render_gated_envelopes(EnvelopeState& envelopes, EnvelopeLevels* output, int count) const {
+    auto state = envelopes;
+    if (state.aenv.st != Env::Sustain || state.fenv.st != Env::Sustain) {
+        for (int j = 0; j < count; ++j) output[j] = tick_envelopes(state, true);
+        envelopes = state;
+        return;
+    }
+
+    state.aenv.lv = controls.ampRates.sustain;
+    state.fenv.lv = controls.filterRates.sustain;
+    const double target = std::max(0.0, state.aenv.lv);
+    const double filter = std::max(0.0, state.fenv.lv);
+    // Test the original rounded RC updates. A fixed input within the slew
+    // limit stays within it as the one-pole approaches its target.
+    const double input = state.cv_amp;
+    const bool stationaryInput = state.vca_sm + (target - state.vca_sm) * vca_c == state.vca_sm &&
+                                 input + (state.vca_sm - input) * cv_step == input;
+    if (!stationaryInput || ASLEW_TAU <= 0 || std::fabs(input - state.cv_as) > ASLEW_V) {
+        for (int j = 0; j < count; ++j) output[j] = {smooth_amplitude(state, target, true), filter};
+    } else if (state.cv_as + (input - state.cv_as) * amp_step == state.cv_as &&
+               state.rbp == 0.0 && state.rlp == std::max(0.0, state.cv_as)) {
+        std::fill_n(output, count, EnvelopeLevels{std::max(0.0, state.cv_as), filter});
+    } else {
+        for (int j = 0; j < count; ++j) {
+            state.cv_as += (input - state.cv_as) * amp_step;
+            output[j] = {ring_amplitude(state, std::max(0.0, state.cv_as), true), filter};
+        }
+    }
+    envelopes = state;
+}
+#endif
+
 #ifdef PRO8_SP16
 double Engine::tick_voice(Voice& v, int i, double lfoCents, double vib, double lfo_pw) {
 #else
 double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib, double lfo_pw) {
 #endif
+    double steal_gain = 1.0;
     if (v.audio_idle()) {
         // silent voice: the filter envelope keeps running (a longer filter release must finish, as on the unit)
-        if (v.fenv.st != Env::Idle) {
+        if (v.envelopes.fenv.st != Env::Idle) {
 #ifdef PRO8_SP16
-            if (v.fenv.st == Env::Release) v.fenv.tick(controls.filterRates);
-            else v.fenv.tick(dt, 1, 1, 0, controls.filterReleaseTime, P.fe_shape);
+            if (v.envelopes.fenv.st == Env::Release) v.envelopes.fenv.tick(controls.filterRates);
+            else v.envelopes.fenv.tick(dt, 1, 1, 0, controls.filterReleaseTime, P.fe_shape);
 #else
             double tr0 = v.mc_tr0(P.fe_r + 1e6 * P.fe_speed, [&](double) { return P.fe_speed ? interp(REL_T_SLOW, P.fe_r, true) : interp(REL_T_FAST, P.fe_r, true); });
-            v.fenv.tick(dt, 1, 1, 0, FENV_T * tr0, P.fe_shape);
+            v.envelopes.fenv.tick(dt, 1, 1, 0, FENV_T * tr0, P.fe_shape);
 #endif
         }
         return 0.0;
     }
     // stolen voice: 5 ms fade, then restart from zero
-    double steal_gain = 1.0;
     if (v.steal > 0) {
         v.steal -= dt; steal_gain = std::max(0.0, v.steal / 0.005);
         if (v.steal <= 0) { int n = v.pend_note, vel = v.pend_vel; v.pend_note = -1; v.steal = 0; if (n >= 0) start_voice(i, n, vel, v.pend_iv, true); else return 0; }
@@ -842,8 +922,6 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         if (v.glide_rate <= 0 || std::fabs(v.pitch_target - v.pitch) <= st) v.pitch = v.pitch_target;
         else v.pitch += v.pitch_target > v.pitch ? st : -st;
     }
-    // envelopes
-    // envelope times from the patch: the same for every voice, recomputed only when a knob moves (exact memos)
 #ifdef PRO8_SP16
     if (v.cachedPitch != v.pitch) {
         v.cachedPitch = v.pitch;
@@ -860,28 +938,22 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         update_keytrack(v);
         update_oscillator_drift(v);
     }
-    double ae = std::max(0.0, v.aenv.tick(controls.ampRates));
+    return synthesize_voice(v, i, lfoCents, vib, lfo_pw, tick_envelopes(v.envelopes, v.gate), steal_gain);
+}
+
+double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, double lfo_pw,
+                                EnvelopeLevels levels, double steal_gain) {
+    const double ae = levels.amp;
 #else
     auto TA = [&](Memo& m, double x, int speed) { return m(x + 1e6 * speed, [&](double) { return speed ? interp(ATT_T_SLOW, x, true) : interp(ATT_T_FAST, x, true); }); };
     auto TD = [&](Memo& m, double x, int speed) { return m(x + 1e6 * speed, [&](double) { return speed ? interp(DEC_T_SLOW, x, true) : interp(DEC_T_FAST, x, true); }); };
     auto TR = [&](Memo& m, double x, int speed) { return m(x + 1e6 * speed, [&](double) { return speed ? interp(REL_T_SLOW, x, true) : interp(REL_T_FAST, x, true); }); };
-    double ae = std::max(0.0, v.aenv.tick(dt, TA(v.mc_ta, P.ae_a, P.ae_speed), TD(v.mc_td, P.ae_d, P.ae_speed), v.mc_sus(P.ae_s, [](double x) { return interp(SUSTAIN, x); }), TR(v.mc_tr, P.ae_r, P.ae_speed), P.ae_shape));
+    double ae = std::max(0.0, v.envelopes.aenv.tick(dt, TA(v.mc_ta, P.ae_a, P.ae_speed), TD(v.mc_td, P.ae_d, P.ae_speed), v.mc_sus(P.ae_s, [](double x) { return interp(SUSTAIN, x); }), TR(v.mc_tr, P.ae_r, P.ae_speed), P.ae_shape));
+    ae = smooth_amplitude(v.envelopes, ae, v.gate);
 #endif
-    const double cvRate = cv_step, ampRate = amp_step;
-    v.vca_sm += (ae - v.vca_sm) * vca_c; v.cv_amp += (v.vca_sm - v.cv_amp) * cvRate; ae = v.cv_amp;
-    if (ASLEW_TAU > 0) { double d = ae - v.cv_as; v.cv_as += d * ampRate; d = ae - v.cv_as;
-        if (d > ASLEW_V) v.cv_as = ae - ASLEW_V; else if (d < -ASLEW_V) v.cv_as = ae + ASLEW_V; ae = std::max(0.0, v.cv_as); }   // + AMP CV S&H RC   // VCA control smoothing (HW attack 0: 10->90 % in ~2 ms, no clicks)
-    if (VCA_RING_K != 0) {   // VCA CV rings slightly after fast moves (m_env_full: dip + bump -35..-50 dB after decay/release, ~0.7 s period); clamped at 0
-        const double g = ring_g;
-        double hp = (ae - ring_width * v.rbp - v.rlp) / ring_divisor;
-        double b = g * hp + v.rbp, l = g * b + v.rlp;
-        v.rbp = g * hp + b; v.rlp = g * b + l;
-        if (std::fabs(v.rbp) + std::fabs(v.rlp - ae) < 1e-7) { v.rbp = 0; v.rlp = ae; }
-        if (v.aenv.st != Env::Attack) ae = std::max(0.0, ae + VCA_RING_K * b);   // only after falls (where it was measured); on a slow attack it clamped the VCA shut for the first ~50 ms
-        if (v.aenv.st == Env::Idle && !v.gate && std::fabs(v.rbp) < 1e-6) { v.rbp = 0; v.rlp = 0; }
-    }
+    const double cvRate = cv_step;
 #ifdef PRO8_SP16
-    const double fe = std::max(0.0, v.fenv.tick(controls.filterRates));
+    const double fe = levels.filter;
     const double md = controls.modDelay;
     const double mdf = md <= 0.0 ? 1.0 : v.t_on < md ? 0.0 : std::min(1.0, (v.t_on - md) / (0.43 * md));
     const double lfo_c = lfoCents * mdf;
@@ -896,7 +968,7 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     }
     double ca = targets.a, cb = targets.b;
 #else
-    double fe = std::max(0.0, v.fenv.tick(dt, FENV_T * TA(v.mc_fta, P.fe_a, P.fe_speed), FENV_T * TD(v.mc_ftd, P.fe_d, P.fe_speed), P.fe_s / 65535.0, FENV_T * TR(v.mc_ftr, P.fe_r, P.fe_speed), P.fe_shape));   // filter env sustain is linear (A-05 pitch check)
+    double fe = std::max(0.0, v.envelopes.fenv.tick(dt, FENV_T * TA(v.mc_fta, P.fe_a, P.fe_speed), FENV_T * TD(v.mc_ftd, P.fe_d, P.fe_speed), P.fe_s / 65535.0, FENV_T * TR(v.mc_ftr, P.fe_r, P.fe_speed), P.fe_shape));   // filter env sustain is linear (A-05 pitch check)
     const double md = v.mc_md(P.mod_delay, [](double x) { return interp(MOD_DELAY_S, x); });
     // modulation depth with mod delay
     double mdf = 1.0;
@@ -1233,6 +1305,9 @@ void Engine::render(float* out, int n) {
         for (int i = 0, N = std::max(nvoices, pool()); i < N; ++i) { Voice& v = V[i]; v.drift_a = a * v.drift_a + b * gauss(rng); v.drift_b = a * v.drift_b + b * gauss(rng); }
     }
 #endif
+#ifdef PRO8_SP16
+    bool arpStepped = false;
+#endif
     auto shared = [&](int s, double& lfo, double& vib) {   // per-sample global modulation (LFO, vibrato, arpeggio, knob glide)
 #ifdef PRO8_SP16
         s = control_frame++;
@@ -1302,8 +1377,15 @@ void Engine::render(float* out, int n) {
         if (arp_mode && !arp_held.empty()) {
             arp_t += dt; double L = arp_step_len();
             if (arp_off_t >= 0 && arp_t >= arp_off_t && arp_note >= 0) {   // gate: the step's note ends at arp_gate of the step
-                int k = arp_note; arp_note = -1; arp_off_t = -1; for (auto& v : V) if (v.gate && v.note == k) { v.gate = false; v.aenv.gate_off(); v.fenv.gate_off(); } }
-            if (arp_t >= L) { arp_t -= L; arp_step(); arp_off_t = arp_gate * arp_step_len(); }
+                int k = arp_note; arp_note = -1; arp_off_t = -1; for (auto& v : V) if (v.gate && v.note == k) { v.gate = false; v.envelopes.aenv.gate_off(); v.envelopes.fenv.gate_off(); } }
+            if (arp_t >= L) {
+                arp_t -= L;
+                arp_step();
+                arp_off_t = arp_gate * arp_step_len();
+#ifdef PRO8_SP16
+                arpStepped = true;
+#endif
+            }
         }
         lfo_pw_sm += pw_cv_c * ((P.lfo_shape == 4 ? lfo_noise : lfo) - lfo_pw_sm);   // PW CV is shared and smoothed on the unit
     };
@@ -1341,30 +1423,63 @@ void Engine::render(float* out, int n) {
     const int N = std::max(nvoices, pool()), S = 2 * n;
     int act[NV], na = 0;
     const bool arpCanTrigger = arp_mode && !arp_held.empty();
-    for (int i = 0; i < N; ++i) {
-        if (i < NV_HW && !(mask >> i & 1)) continue;
-        // Arpeggiator steps can start a voice inside this sample loop.
-        auto& v = V[i];
-        if (!arpCanTrigger && v.audio_idle()) {
-            if (v.fenv.st == Env::Idle) continue;
 #ifdef PRO8_SP16
-            if (!movingCount && v.fenv.st == Env::Release) {
-                // The silent voice can only advance its filter release until the next event.
-                for (int s = 0; s < S && v.fenv.st == Env::Release; ++s)
-                    v.fenv.tick(controls.filterRates);
-                continue;
-            }
+    constexpr bool keepSilentArpVoices = false; // Rescan at each arpeggiator step below.
+#else
+    const bool keepSilentArpVoices = arpCanTrigger;
 #endif
+    const auto collectVoices = [&] {
+        na = 0;
+        for (int i = 0; i < N; ++i) {
+            if (i < NV_HW && !(mask >> i & 1)) continue;
+            auto& v = V[i];
+            if (!keepSilentArpVoices && v.audio_idle()) {
+                if (v.envelopes.fenv.st == Env::Idle) continue;
+#ifdef PRO8_SP16
+                if (!arpCanTrigger && !movingCount && v.envelopes.fenv.st == Env::Release) {
+                    // The silent voice can finish its filter release up to the next event.
+                    for (int s = 0; s < S && v.envelopes.fenv.st == Env::Release; ++s)
+                        v.envelopes.fenv.tick(controls.filterRates);
+                    continue;
+                }
+#endif
+            }
+            act[na++] = i;
         }
-        act[na++] = i;
-    }
+    };
+    collectVoices();
 #ifndef PRO8_SP16
     bool serial = glide_p || (arp_mode && !arp_held.empty());
-    int busy = 0; for (int k = 0; k < na; ++k) { const Voice& v = V[act[k]]; if (v.steal > 0) serial = true; if (v.gate || v.aenv.st != Env::Idle) ++busy; }
+    int busy = 0; for (int k = 0; k < na; ++k) { const Voice& v = V[act[k]]; if (v.steal > 0) serial = true; if (v.gate || v.envelopes.aenv.st != Env::Idle) ++busy; }
     if (nthreads < 0) nthreads = std::max(0, std::min(3, (int)std::thread::hardware_concurrency() - 1));
     if (serial || nthreads == 0 || busy < 12) {
 #else
     {
+        // A gated voice with settled pitch can render its envelopes ahead until
+        // the next event. Voices with identical histories share one stream.
+        constexpr int batchSize = 32;
+        EnvelopeLevels envelope[NV][batchSize];
+        int source[NV], streamCount = 0;
+        const EnvelopeLevels* levels[NV]{};
+        int sourceVoice[NV];
+        // Batch envelopes on the Cortex-A9. Native preview builds use the scalar voice path.
+#if defined(__arm__)
+        for (int k = 0; k < na; ++k) {
+            const auto& v = V[act[k]];
+            if (arpCanTrigger || n == 1 || !v.gate || v.steal > 0 ||
+                v.pitch != v.pitch_target || v.cachedPitch != v.pitch) continue;
+            int index = 0;
+            while (index < streamCount && !v.envelopes.matches(V[source[index]].envelopes))
+                ++index;
+            if (index == streamCount) source[streamCount++] = act[k];
+            levels[k] = envelope[index];
+            sourceVoice[k] = source[index];
+        }
+#endif
+        const bool envelopeMoving = movingCount && (P.ae_a != Pt.ae_a || P.ae_d != Pt.ae_d ||
+            P.ae_s != Pt.ae_s || P.ae_r != Pt.ae_r || P.fe_a != Pt.fe_a || P.fe_d != Pt.fe_d ||
+            P.fe_s != Pt.fe_s || P.fe_r != Pt.fe_r);
+        int offset = 0, count = 0;
 #endif
         for (int s = 0; s < S; ++s) {
             double lfo, vib; shared(s, lfo, vib);
@@ -1372,13 +1487,39 @@ void Engine::render(float* out, int n) {
 #ifdef PRO8_SP16
             const double lfoCents = controls.pitchLfoA || controls.pitchLfoB || controls.filterLfo
                 ? controls.lfoCents * (P.lfo_shape == 4 ? lfo_noise : lfo) : 0.0;
-            for (int k = 0; k < na; ++k) mix += tick_voice(V[act[k]], act[k], lfoCents, vib, lfo_pw_sm);
+            if (arpStepped) {
+                collectVoices();
+                arpStepped = false;
+            }
+            if (streamCount && offset == count) {
+                offset = 0;
+                count = std::min(S - s, batchSize);
+                // The control smoother advances before the first sample of each 16-sample interval.
+                if (envelopeMoving) count = std::min(count, 16 - static_cast<int>((control_frame - 1) & 15));
+                for (int i = 0; i < streamCount; ++i)
+                    render_gated_envelopes(V[source[i]].envelopes, envelope[i], count);
+            }
+            for (int k = 0; k < na; ++k) {
+                auto& v = V[act[k]];
+                if (levels[k]) {
+                    v.t_on += dt;
+                    mix += synthesize_voice(v, act[k], lfoCents, vib, lfo_pw_sm, levels[k][offset], 1.0);
+                } else {
+                    mix += tick_voice(v, act[k], lfoCents, vib, lfo_pw_sm);
+                }
+            }
+            ++offset;
 #else
             for (int k = 0; k < na; ++k) mix += tick_voice(V[act[k]], act[k], lfo, lfo_noise, vib, lfo_pw_sm);
 #endif
             output(s, mix);
         }
-#ifndef PRO8_SP16
+#ifdef PRO8_SP16
+        for (int k = 0; k < na; ++k) {
+            if (levels[k] && sourceVoice[k] != act[k])
+                V[act[k]].envelopes = V[sourceVoice[k]].envelopes;
+        }
+#else
         return;
 #endif
     }

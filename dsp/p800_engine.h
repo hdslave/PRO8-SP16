@@ -83,7 +83,18 @@ struct Osc {
 // exact memo: f(x) is recomputed only when x changes (bit-identical results, saves the transcendental calls on steady values)
 struct Memo { double in = std::nan(""), out = 0; template <class F> double operator()(double x, F f) { if (x != in) { in = x; out = f(x); } return out; } };
 struct Memo2 { double a = std::nan(""), b = 0, out = 0; template <class F> double operator()(double x, double y, F f) { if (x != a || y != b) { a = x; b = y; out = f(x, y); } return out; } };
+
+struct EnvelopeState {
+    Env aenv, fenv;
+    double vca_sm = 0, cv_amp = 0, cv_as = 0; // VCA control, sample-and-hold and slew
+    double rbp = 0, rlp = 0;                  // VCA control ringing
+#ifdef PRO8_SP16
+    bool matches(const EnvelopeState& other) const;
+#endif
+};
+
 struct Voice {
+    EnvelopeState envelopes;
     int note = -1, vel = 0; bool gate = false; uint32_t age = 0;
 #ifdef PRO8_SP16
 #if defined(__arm__)
@@ -99,7 +110,6 @@ struct Voice {
 #endif
     double pitch = 0, pitch_target = 0, glide_rate = 0;   // in semitones (MIDI note units)
     Osc a, b;
-    Env aenv, fenv;
     double t_on = 0;                                    // time since note on (mod delay)
     double s[8] = {0, 0, 0, 0, 0, 0, 0, 0}, sfb = 0, spost = 0;   // filter states (N poles, feedback pole, post pole)
     double steal = 0;                                   // >0: fast fade before a stolen voice restarts
@@ -149,16 +159,13 @@ struct Voice {
     double hfa = 0, hfb = 0;                            // VCO high-pitch rolloff states
     double sync_res = 0;                                // decaying remainder of a sync reset jump
     double a_prev = 0;                                  // osc A one-sample delay (band-limited sync reset)
-    double vca_sm = 0;                                  // smoothed VCA control
     double cv_a = 0, cv_b = 0, cv_f = 0, cv_fs = 0;     // grey-box CV path: S&H RC (723 Hz) on pitch A/B and filter CV, FSLEW state
     bool cv_ok = false;
-    double mx_a = 0, mx_b = 0, cv_amp = 0;
+    double mx_a = 0, mx_b = 0;
     double drift_a = 0, drift_b = 0;
-    double cv_as = 0;                                   // AMP CV slew (RC bridged by diodes)                    // slow VCO drift (cents)                          // mixer: 47 uF coupling states (one per VCO)                                 // CV states initialised (they persist between notes, like the S&H)
-    double rbp = 0, rlp = 0;                            // VCA CV ring (band-pass) states
     bool audio_idle() const {
-        return aenv.st == Env::Idle && !gate && steal <= 0 &&
-               std::fabs(rbp) + std::fabs(rlp) < 1e-6 && cv_as < 1e-6;
+        return envelopes.aenv.st == Env::Idle && !gate && steal <= 0 &&
+               std::fabs(envelopes.rbp) + std::fabs(envelopes.rlp) < 1e-6 && envelopes.cv_as < 1e-6;
     }
     double xprev = 0;                                   // filter input of the previous sample (2x oversampling)
     double sync_hold = 0;                               // A held at its start after a sync reset (s)
@@ -240,8 +247,16 @@ public:
 #endif
 
 private:
+    double slew_amplitude(EnvelopeState& v) const;
+    double ring_amplitude(EnvelopeState& v, double level, bool gate) const;
+    double smooth_amplitude(EnvelopeState& v, double level, bool gate) const;
 #ifdef PRO8_SP16
+    struct EnvelopeLevels { double amp, filter; };
+    void render_gated_envelopes(EnvelopeState& envelopes, EnvelopeLevels* output, int count) const;
+    EnvelopeLevels tick_envelopes(EnvelopeState& state, bool gate) const;
     double tick_voice(Voice& v, int idx, double lfoCents, double vib, double lfo_pw);
+    double synthesize_voice(Voice& v, int idx, double lfoCents, double vib, double lfo_pw,
+                            EnvelopeLevels levels, double steal_gain);
 #else
     double tick_voice(Voice& v, int idx, double lfo, double lfo_noise, double vib, double lfo_pw);
     struct Pool; Pool* pool_ = nullptr; int nthreads = -1;   // voice workers (multi-core)

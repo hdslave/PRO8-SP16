@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1 Beta 2 — 2026-12-03 (work in progress)
+
+- On SP-16, held voices with matching envelope histories share calculations. Staggered notes, voice stealing, and parameter automation retain their own timing.
+- With eight notes, filter LFO, chorus, delay, and reverb, the emulated Cortex-A9 used 7.2% fewer instructions per callback than Beta 1 for a simultaneous chord and 2.5% fewer for separately played notes. Physical SP-16 headroom still needs testing.
+- The arpeggiator skips silent voices between steps while continuing to render release tails. Factory preset A88 Firefly used 8.8% fewer instructions in the same emulator.
+- Added a sample-by-sample regression check for held chords, voice masks, steals, envelope edits, and arpeggiator transitions.
+
 ## 1.1.1 Beta 1 — 2026-12-03 (work in progress)
 
 - Reduced eight-voice SP-16 processing cost by 5.95–6.81% across dry, effects, and automation benchmarks against 1.1.0 in Cortex-A9 emulation. Physical SP-16 performance is awaiting verification.

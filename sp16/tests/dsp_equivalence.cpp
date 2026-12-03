@@ -72,9 +72,55 @@ static bool check_render_boundaries()
     return true;
 }
 
+// Single-frame calls use the scalar path. Compare every output while voices
+// move into and out of a shared envelope and the host changes the patch.
+static bool check_polyphonic_envelopes()
+{
+    p800::Engine block(44100), scalar(44100);
+    std::array<float, 193> actual{}, expected{};
+    constexpr std::array keys{45, 48, 52, 55, 59, 62, 65, 69};
+    for (int span = 0; span < 190; ++span) {
+        for (auto* engine : {&block, &scalar}) {
+            if (span == 0 || span == 34) {
+                if (span == 34) engine->reset_runtime();
+                for (int key : keys) engine->note_on(key, 35 + key);
+            }
+            if (span == 5 || span == 42) {
+                auto patch = engine->patch();
+                patch.ae_s = 32000; patch.fe_s = 41000;
+                patch.fenv_amt = 45000; patch.filt_vel = 25000;
+                engine->set_patch(patch, true);
+            }
+            if (span == 13 || span == 21) {
+                engine->note_off(keys[3]);
+                if (span == 21) engine->note_on(keys[3], 42);
+            }
+            if (span == 48) engine->set_voice_mask(0xb6);
+            if (span == 51) engine->set_voice_mask(0xff);
+            if (span == 54) engine->note_on(74, 113); // steal with the chord held
+            if (span == 64) engine->all_notes_off();
+            if (span == 90) {
+                engine->reset_runtime();
+                engine->set_arp(1, 2, 9);
+                for (int key : keys) engine->note_on(key, 80);
+            }
+            if (span >= 66 && span < 74) engine->note_on(keys[span - 66], 90);
+        }
+        const int frames = 113 + (span * 11) % 81;
+        block.render(actual.data(), frames);
+        for (int i = 0; i < frames; ++i) scalar.render(&expected[i], 1);
+        if (std::memcmp(actual.data(), expected.data(), frames * sizeof(float)) != 0) {
+            std::fprintf(stderr, "Envelope mismatch in span %d\n", span);
+            return false;
+        }
+    }
+    return true;
+}
+
 int main()
 {
     if (!check_noise()) { std::fputs("Voice noise sequence changed\n", stderr); return 1; }
     if (!check_phase()) { std::fputs("Modulation phase reduction changed\n", stderr); return 1; }
+    if (!check_polyphonic_envelopes()) return 1;
     if (!check_render_boundaries()) { std::fputs("FIR output differs across render boundaries\n", stderr); return 1; }
 }
