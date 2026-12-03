@@ -53,6 +53,15 @@ static inline double polyblep(double t, double dt) {
     return 0.0;
 }
 static inline double wrap01(double x) { return x - p800math::floor(x); }
+
+static inline double shaper_phase(double phase, double delay, double hz) {
+#ifdef PRO8_SP16
+    // osc_sample receives a nonnegative core phase. The unit calibration has
+    // zero delay for both shapers, so its phase needs no general floor.
+    if (delay == 0.0) return phase < 1.0 ? phase : phase - 1.0;
+#endif
+    return wrap01(phase - delay * hz);
+}
 // cutoff knob -> fc: fitted table (MIDI 16..120), the old measured law outside, joined smoothly
 // cutoff knob -> linear fc before the filter's high-frequency compression (filt_warp); anchored on the resonant peaks
 // of m_filter_full (res 120, 21:41) and the self-oscillation of m_env_full (filter env sustain sweep)
@@ -116,7 +125,11 @@ static inline double cell(double x, double R, double e = -1) {
     double z = 1.0 - x / R, e2 = e * e;
     return R * (0.5 * (1.0 + std::sqrt(1.0 + e2)) - 0.5 * (z + std::sqrt(z * z + e2)));
 }
-static inline double ftanh(double x) { if (x > 3) return 1; if (x < -3) return -1; double x2 = x * x; return x * (27 + x2) / (27 + 9 * x2); }
+static inline double ftanh(double x) {
+    if (std::fabs(x) > 3) return std::copysign(1.0, x);
+    const double x2 = x * x;
+    return x * (27 + x2) / (27 + 9 * x2);
+}
 // pulse: low from the saw reset to the edge, high after it. High time goes monotonically from ~92 % (PW 0) through
 // 50 % to ~7.5 % (PW max) (first waveform test); the harmonic fit (PW_DUTY) only gives |d - 0.5|.
 static double PW_MONO = 1.0;   // high time falls monotonically with PW (m_osc_full: PW 30 -> 72 % high, PW 80 -> 39 % high)
@@ -302,6 +315,30 @@ static double freq_cents(int mode, double v) {
 }
 
 #ifdef PRO8_SP16
+void Engine::update_oscillator_drift(Voice& v) const
+{
+    v.cachedSlot = Voice::uncachedSlot;
+    v.vintageA = tuningSpread * (v.oscDeviationA + driftSpread * v.drift_a) + v.rja;
+    v.vintageB = tuningSpread * (v.oscDeviationB + driftSpread * v.drift_b) + v.rjb;
+}
+
+Voice::PitchTargets Engine::oscillator_targets(const Voice& v, int index, double vibrato, double lfoCents) const
+{
+    double common = v.pitchCents + vibrato + u_tune;
+    if (P.bend_target == 1) common += bend * (P.pitch_range / 2048.0) * 100.0;
+    common += tuning_expression;
+    if (P.unison) {
+        const double dm = P.detune * 127.0 / 65535.0;
+        const int slot = v.uslot >= 0 ? v.uslot : index;
+        common += DETUNE_SLOPE[slot] * dm + DETUNE_OFS[slot] * std::min(1.0, dm / 8.0);
+    }
+    double a = common + A_DETUNE + controls.pitchA + (controls.pitchLfoA ? lfoCents : 0.0);
+    double b = common + controls.pitchB + (controls.pitchLfoB ? lfoCents : 0.0);
+    b += controls.fineB;
+    if (u_vint > 0) { a += v.vintageA; b += v.vintageB; }
+    return {a, b};
+}
+
 void Engine::update_controls() {
     const auto attack = [](double x, int speed) {
         return speed ? interp(ATT_T_SLOW, x, true) : interp(ATT_T_FAST, x, true);
@@ -351,6 +388,9 @@ void Engine::update_controls() {
                                             (P.mw_target == 0 ? wheel * MW_AMT[std::min<int>(P.mw_amt, 3)] * 65535.0 : 0.0));
     controls.lfoCents = 0.5 * interp(LFO_PP_CENTS, amount);
     controls.pwmAmount = amount / 65535.0;
+    controls.dynamicPitch = (P.vib_amt != 0 && (P.mw_target != 1 || wheel != 0)) ||
+                            (controls.lfoCents != 0 && (controls.pitchLfoA || controls.pitchLfoB));
+    invalidate_pitch_targets();
     controls.widthA = pw_edge(P.pw_a);
     controls.widthB = pw_edge(P.pw_b);
     if (!controls.pulseLfo) {
@@ -389,6 +429,7 @@ void Engine::set_character(double vint, double vint_x, double spread) {
     }
     tuningSpread = vint * spread;
     driftSpread = 1.0 + 2.0 * vint_x;
+    for (auto& voice : V) update_oscillator_drift(voice);
 #endif
     u_vint = vint;
     u_vx = vint_x;
@@ -410,6 +451,9 @@ void Engine::start_voice(int i, int note, int vel, double interval, bool from_ze
 #endif
     if (u_vx > 0) { v.rja = u_vx * 3.0 * gauss(rng); v.rjb = u_vx * 3.0 * gauss(rng); v.rjf = p800math::exp(u_vx * 0.03 * gauss(rng)); }
     else { v.rja = v.rjb = 0; v.rjf = 1; }
+#ifdef PRO8_SP16
+    update_oscillator_drift(v);
+#endif
     v.pitch_target = target; last_pitch = target;
     double T = interp(GLIDE_T, P.glide);
     if (!had || T <= 0) { v.pitch = target; v.glide_rate = 0; }
@@ -642,7 +686,12 @@ void Engine::midi(uint8_t st, uint8_t d1, uint8_t d2) {
     switch (st & 0xF0) {
     case 0x90: note_on(d1, d2); break;
     case 0x80: note_off(d1); break;
-    case 0xE0: bend = ((d2 << 7 | d1) - 8192) / 8192.0; break;
+    case 0xE0:
+        bend = ((d2 << 7 | d1) - 8192) / 8192.0;
+#ifdef PRO8_SP16
+        invalidate_pitch_targets();
+#endif
+        break;
     case 0xD0:
 #ifdef PRO8_SP16
         controls_dirty |= pressure != d1;
@@ -663,17 +712,36 @@ void Engine::midi(uint8_t st, uint8_t d1, uint8_t d2) {
     }
 }
 
-double Engine::osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, double duty, double* wrapFraction) {
-    double p = o.ph, y = 0;
-    if (saw) y += (1.0 - 2.0 * p) + polyblep(p, inc);                                 // jump +2 at the wrap
-    double fhz = inc / dt;   // wave shapers lag the core slightly (fixed time -> phase grows with pitch; m_osc_combo)
-    if (tri) { double q = wrap01(p - TRI_DLY * fhz), r = 0.5 + tri_skew(fhz); y += TRI_AMP * (q < r ? 1.0 - 2.0 * q / r : -1.0 + 2.0 * (q - r) / (1.0 - r)); }
-    if (sqr) { double q = wrap01(p - SQR_DLY * fhz), e = std::min(0.98, duty + EDGE_DLY * fhz); y += SQR_AMP * ((q < e ? -1.0 : 1.0) - polyblep(q, inc) + polyblep(wrap01(q - e), inc)); }   // rising edge comes EDGE_DLY late (pulse narrows at high notes)
+static inline double saw_wave(double phase, double inc) {
+    return (1.0 - 2.0 * phase) + polyblep(phase, inc);
+}
+
+static inline void advance_phase(Osc& o, double inc, double* wrapFraction) {
     o.ph += inc;
     if (o.ph >= 1.0) {
         o.ph -= 1.0;
         if (wrapFraction) *wrapFraction = o.ph / inc;
     }
+}
+
+double Engine::osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, double duty, double* wrapFraction) {
+    double p = o.ph, y = 0;
+    if (saw) y += saw_wave(p, inc);                                 // jump +2 at the wrap
+    double fhz = inc / dt;   // wave shapers lag the core slightly (fixed time -> phase grows with pitch; m_osc_combo)
+    if (tri) { double q = shaper_phase(p, TRI_DLY, fhz), r = 0.5 + tri_skew(fhz); y += TRI_AMP * (q < r ? 1.0 - 2.0 * q / r : -1.0 + 2.0 * (q - r) / (1.0 - r)); }
+    if (sqr) {
+        const double q = shaper_phase(p, SQR_DLY, fhz);
+        const double e = std::min(0.98, duty + EDGE_DLY * fhz);
+        const double edge = q - e;
+#ifdef PRO8_SP16
+        // The calibrated pulse edge lies in (0, 1), so this crosses at most one wrap.
+        const double edgePhase = edge < 0.0 ? edge + 1.0 : edge;
+#else
+        const double edgePhase = wrap01(edge);
+#endif
+        y += SQR_AMP * ((q < e ? -1.0 : 1.0) - polyblep(q, inc) + polyblep(edgePhase, inc));
+    }
+    advance_phase(o, inc, wrapFraction);
     return y;
 }
 
@@ -718,6 +786,7 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         v.oscDeviationA = deviation(0);
         v.oscDeviationB = deviation(1);
         v.pitchCorrection = interp(PITCH_DEV, v.pitch);
+        update_oscillator_drift(v);
     }
     double ae = std::max(0.0, v.aenv.tick(controls.ampRates));
 #else
@@ -756,7 +825,16 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     const double mdf = md <= 0.0 ? 1.0 : v.t_on < md ? 0.0 : std::min(1.0, (v.t_on - md) / (0.43 * md));
     const double lfo_c = controls.pitchLfoA || controls.pitchLfoB || controls.filterLfo
         ? controls.lfoCents * (P.lfo_shape == 4 ? lnoise : lfo) * mdf : 0.0;
-    double common = v.pitchCents + vib + u_tune;
+    Voice::PitchTargets targets;
+    if (controls.dynamicPitch) targets = oscillator_targets(v, i, vib, lfo_c);
+    else {
+        if (v.cachedSlot != v.uslot) {
+            v.staticPitch = oscillator_targets(v, i, 0.0, 0.0);
+            v.cachedSlot = v.uslot;
+        }
+        targets = v.staticPitch;
+    }
+    double ca = targets.a, cb = targets.b;
 #else
     double fe = std::max(0.0, v.fenv.tick(dt, FENV_T * TA(v.mc_fta, P.fe_a, P.fe_speed), FENV_T * TD(v.mc_ftd, P.fe_d, P.fe_speed), P.fe_s / 65535.0, FENV_T * TR(v.mc_ftr, P.fe_r, P.fe_speed), P.fe_shape));   // filter env sustain is linear (A-05 pitch check)
     const double md = v.mc_md(P.mod_delay, [](double x) { return interp(MOD_DELAY_S, x); });
@@ -768,17 +846,14 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     double lfo_c = 0.5 * v.mc_lpp(lamt, [](double x) { return interp(LFO_PP_CENTS, x); }) * (P.lfo_shape == 4 ? lnoise : lfo) * mdf;  // cents
     // pitch (cents relative to A440 grid)
     double common = (v.pitch - 69.0) * 100.0 + vib + u_tune;
-#endif
     // base tuning: A440, exact octaves (the unit's own scale error - sharp bass, flat top - is calibration state, not emulated)
     if (P.bend_target == 1) common += bend * (P.pitch_range / 2048.0) * 100.0;
-#ifdef PRO8_SP16
-    common += tuning_expression;
-#endif
     if (P.unison) {
         double dm = P.detune * 127.0 / 65535.0;   // detune knob in MIDI steps
         int us = v.uslot >= 0 ? v.uslot : i % NV_HW;
         common += DETUNE_SLOPE[us] * dm + DETUNE_OFS[us] * std::min(1.0, dm / 8.0);
     }
+#endif
     // PWM by LFO
 #ifdef PRO8_SP16
     double da = controls.widthA, db = controls.widthB;
@@ -787,9 +862,6 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         da = std::clamp(da + pwl, 0.02, 0.98);
         db = std::clamp(db + pwl, 0.02, 0.98);
     }
-    double ca = common + A_DETUNE + controls.pitchA + (controls.pitchLfoA ? lfo_c : 0.0);
-    double cb = common + controls.pitchB + (controls.pitchLfoB ? lfo_c : 0.0);
-    cb += controls.fineB;
 #else
     double pwl = (P.lfo_target & 4) ? lfo_pw * mdf * (lamt / 65535.0) * 0.42 : 0.0;
     double da = std::clamp(pw_edge(P.pw_a) + pwl, 0.02, 0.98), db = std::clamp(pw_edge(P.pw_b) + pwl, 0.02, 0.98);
@@ -798,19 +870,14 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     double ca = common + A_DETUNE + v.mc_fca(P.freq_a + 1e6 * P.freqmode_a, [&](double) { return freq_cents(P.freqmode_a, P.freq_a); }) + ((lf && la) ? lfo_c : 0);
     double cb = common + v.mc_fcb(P.freq_b + 1e6 * P.freqmode_b, [&](double) { return freq_cents(P.freqmode_b, P.freq_b); }) + ((lf && lb) ? lfo_c : 0);
     double fb = P.fine_b - 32768.0; cb += fb > 0 ? fb / 32767.0 * 25.5 : fb / 32768.0 * 22.0;
-#endif
     if (u_vint > 0) {   // each oscillator's own tuning (measured) + slow drift (Ornstein-Uhlenbeck, ~0.25 c, minutes)
-#ifdef PRO8_SP16
-        ca += tuningSpread * (v.oscDeviationA + driftSpread * v.drift_a) + v.rja;
-        cb += tuningSpread * (v.oscDeviationB + driftSpread * v.drift_b) + v.rjb;
-#else
         auto dev = [&](int k) { const double* d = OSC_DEV[k][i % NV_HW]; double n = v.pitch;
             return n <= 69 ? d[0] + (d[1] - d[0]) * std::clamp((n - 33) / 36.0, 0.0, 1.0) : d[1] + (d[2] - d[1]) * std::clamp((n - 69) / 24.0, 0.0, 1.0); };
         const double devA = dev(0), devB = dev(1);
         double dx = 1.0 + 2.0 * u_vx;
         ca += u_vint * u_spread * (devA + dx * v.drift_a) + v.rja; cb += u_vint * u_spread * (devB + dx * v.drift_b) + v.rjb;
-#endif
     }
+#endif
 #ifdef PRO8_SP16
     const double fvel = 1.0 - controls.filterVelocity * (1.0 - v.velocity);
     if (P.pm_freq) ca += controls.polyEnv * fe * fvel;
@@ -832,10 +899,28 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         ca += 1200.0 * pm_src(P, v.b.ph, db, PMA_DC, PMA_AC, PMA_SQ) * amount;
     }
     // VCO range floor (~27.5 Hz on the unit: poly-mod env / free mode cannot go lower)
+#ifdef PRO8_SP16
+    const auto phaseIncrement = [&](double cents) {
+        return std::clamp(440.0 * p800math::exp2(cents / 1200.0), VCO_MIN_HZ, 0.45 * sr) * dt;
+    };
+    const double inc_a = v.m_inca(ca, phaseIncrement);
+    const double inc_b = v.m_incb(cb, phaseIncrement);
+#else
     double inc_a = std::clamp(440.0 * v.m_inca(ca, [](double c) { return p800math::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt,
            inc_b = std::clamp(440.0 * v.m_incb(cb, [](double c) { return p800math::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt;
+#endif
     double fbw = -1.0;
-    double ob = osc_sample(v.b, inc_b, P.saw_b, P.tri_b, P.sqr_b, db, P.sync ? &fbw : nullptr);
+    auto oscillator = [&](Osc& osc, double inc, bool saw, bool tri, bool pulse, double duty, double* wrap) {
+#ifdef PRO8_SP16
+        if (!tri && !pulse) {
+            const double sample = saw ? saw_wave(osc.ph, inc) : 0.0;
+            advance_phase(osc, inc, wrap);
+            return sample;
+        }
+#endif
+        return osc_sample(osc, inc, saw, tri, pulse, duty, wrap);
+    };
+    double ob = oscillator(v.b, inc_b, P.saw_b, P.tri_b, P.sqr_b, db, P.sync ? &fbw : nullptr);
     // osc A naked waveform at an arbitrary phase (negative = just after a sync reset: the ramp overshoots)
     auto wave_a = [&](double p) {
         double y = 0;
@@ -852,7 +937,7 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     };
     double oa;
     if (v.a.ph < 0) { oa = wave_a(v.a.ph); v.a.ph += inc_a; }
-    else oa = osc_sample(v.a, inc_a, P.saw_a, P.tri_a, P.sqr_a, da);
+    else oa = oscillator(v.a, inc_a, P.saw_a, P.tri_a, P.sqr_a, da, nullptr);
     // osc A goes out one sample late so a sync reset can be band-limited on both sides (polyBLEP residuals)
     double oa_out = v.a_prev;
     if (fbw >= 0.0) {
@@ -951,10 +1036,13 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     // The calibration uses a cubic warp. Combining the unwarp and rewarp
     // removes their shared gain and leaves one cube root of a positive value.
     double wc = oct == 0.0 ? wk : v.warpedCutoff(oct, wk, [&](double shift, double frequency) {
-        const double r = controls.warp;
-        const double pitchScale = p800math::exp2(shift);
-        return frequency * pitchScale /
-            p800math::exp2(p800math::log2(1.0 - r + r * pitchScale * pitchScale * pitchScale) / 3.0);
+        // Voices receiving the same moving filter CV can share this conversion.
+        return sharedWarp(shift, frequency, [&](double octaves, double hz) {
+            const double r = controls.warp;
+            const double pitchScale = p800math::exp2(octaves);
+            return hz * pitchScale /
+                p800math::exp2(p800math::log2(1.0 - r + r * pitchScale * pitchScale * pitchScale) / 3.0);
+        });
     });
 #else
     double wk = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
@@ -1066,6 +1154,7 @@ void Engine::render(float* out, int n) {
                 auto& v = V[i];
                 v.drift_a = drift_a_step * v.drift_a + drift_b_step * gauss(rng);
                 v.drift_b = drift_a_step * v.drift_b + drift_b_step * gauss(rng);
+                update_oscillator_drift(v);
             }
 #endif
         if (glide_p && (s & 15) == 0) {   // knob glide, every 16 samples: one-pole ~10 ms
@@ -1091,9 +1180,16 @@ void Engine::render(float* out, int n) {
         case 5: lfo = 2 * p - 1; break;
         default: lfo = 0; break;
         }
+#ifdef PRO8_SP16
+        // The normalized phase crosses one half-cycle at a time at supported rates.
+        const bool secondHalf = lfo_ph >= 0.5;
+        lfo_ph += lhz * dt; if (lfo_ph >= 1) lfo_ph -= 1;
+        if ((lfo_ph >= 0.5) != secondHalf) lfo_rand = uni(rng);
+#else
         double half = p800math::floor(lfo_ph * 2);
         lfo_ph += lhz * dt; if (lfo_ph >= 1) lfo_ph -= 1;
-        if (p800math::floor(lfo_ph * 2) != half) lfo_rand = uni(rng);          // S&H: new value twice per period
+        if (p800math::floor(lfo_ph * 2) != half) lfo_rand = uni(rng);
+#endif
         lfo_noise += nc * (uni(rng) * nscale - lfo_noise);
         double vt = vib_ph < 0.5 ? 4 * vib_ph - 1 : 3 - 4 * vib_ph; vib_ph += vhz * dt; if (vib_ph >= 1) vib_ph -= 1;
         vib = vt * 700.0 * (P.vib_amt / 65535.0) * (P.mw_target == 1 ? wheel : 1.0);   // measured 1400 c p-p at max

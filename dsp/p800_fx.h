@@ -62,30 +62,41 @@ public:
         for (int i = 0; i < 4; ++i) dif[i].init((int)(DF[i] * sr), 0.7);
         sh.init((int)(0.2 * sr)); tone_l.lp(9000, sr); tone_r.lp(9000, sr);
         bbd_a = 1.0 - p800math::exp(-2 * PI * 9000 / sr);
-        coefficientsDirty = true;
+        dirty = AllGroups;
+#ifdef PRO8_SP16
+        chSamples = dlSamples = rvSamples = 0;
+#endif
     }
     void set(int k, int v) {
         if (k < 0 || k >= FX_N) return;
         const int value = std::clamp(v, 0, 65535);
-        coefficientsDirty |= p[k] != value;
+        if (p[k] == value) return;
         p[k] = value;
+        dirty |= k < 5 ? Chorus : k < 13 ? Delay : Reverb;
     }
     int get(int k) const { return p[k]; }
     void set_tempo(double b) {
         const double tempo = std::max(20.0, b);
-        coefficientsDirty |= bpm != tempo;
+        if (bpm != tempo) dirty |= Delay;
         bpm = tempo;
     }
     void reset() { for (auto& f : fdn) std::fill(f.b.begin(), f.b.end(), 0.f); std::fill(dlL.b.begin(), dlL.b.end(), 0.f); std::fill(dlR.b.begin(), dlR.b.end(), 0.f); }
 #ifdef PRO8_SP16
     void reset_runtime() {
-        auto clear = [](Line& line) {
-            std::fill(line.b.begin(), line.b.end(), 0.f);
+        // Every writer starts at zero after reset. Before its first wrap only
+        // the prefix can contain audio, even if a program bypassed this group.
+        auto clear = [](Line& line, size_t samples) {
+            std::fill_n(line.b.begin(), std::min(samples, line.b.size()), 0.f);
             line.w = 0;
         };
-        for (auto* line : {&ch, &dlL, &dlR, &pre, &sh}) clear(*line);
-        for (auto& line : fdn) clear(line);
-        for (auto& filter : dif) clear(filter.l);
+        clear(ch, chSamples);
+        clear(dlL, dlSamples);
+        clear(dlR, dlSamples);
+        clear(pre, rvSamples);
+        clear(sh, rvSamples);
+        for (auto& line : fdn) clear(line, rvSamples);
+        for (auto& filter : dif) clear(filter.l, rvSamples);
+        chSamples = dlSamples = rvSamples = 0;
         ph1 = wph = fph = mph = gph = hp_z = 0;
         ph2 = 0.25; dcur = 12000;
         std::fill_n(dz, 8, 0.0);
@@ -102,8 +113,18 @@ public:
             if (L != in) std::copy_n(in, n, L);
             return;
         }
+        // Count frames per group once per block. Saturate on long-running tracks.
+        const auto countWrites = [n](size_t& count) { count += std::min(size_t(n), SIZE_MAX - count); };
+        if (chOn) countWrites(chSamples);
+        if (dlOn) countWrites(dlSamples);
+        if (rvOn) countWrites(rvSamples);
 #endif
-        if (coefficientsDirty) update_coefficients();
+        if (dirty) {
+            if (dirty & Chorus) update_chorus();
+            if (dirty & Delay) update_delay();
+            if (dirty & Reverb) update_reverb();
+            dirty = 0;
+        }
         const auto& c = coefficients;
 
         for (int i = 0; i < n; ++i) {
@@ -183,47 +204,55 @@ private:
         double rvStep, rvDepth, rvDamping, rvMix, shimmer, grainStep, grainLength;
         double rvGain[8], rvDelay[8];
     } coefficients{};
-    bool coefficientsDirty = true;
+    enum : unsigned { Chorus = 1, Delay = 2, Reverb = 4, AllGroups = Chorus | Delay | Reverb };
+    unsigned dirty = AllGroups;
+#ifdef PRO8_SP16
+    size_t chSamples = 0, dlSamples = 0, rvSamples = 0;
+#endif
+    double normalized(int k) const { return p[k] / 65535.0; }
 
-    void update_coefficients() {
+    void update_chorus() {
         auto& c = coefficients;
-        auto u = [&](int k) { return p[k] / 65535.0; };
         c.chMode = std::min(2, p[1] * 3 / 65536);
-        c.dlType = std::min(2, p[6] * 3 / 65536);
-        const int rvType = std::min(2, p[14] * 3 / 65536);
 
-        const double rmul = p800math::pow(4.0, 2 * u(2) - 1);
+        const double rmul = p800math::pow(4.0, 2 * normalized(2) - 1);
         c.chStep1 = ((c.chMode == 1 ? 0.83 : 0.5) * rmul) / sr;
         c.chStep2 = (0.83 * rmul) / sr;
-        c.chDepth = (c.chMode == 1 ? 2.2e-3 : 1.6e-3) * (2 * u(3)) * sr;
+        c.chDepth = (c.chMode == 1 ? 2.2e-3 : 1.6e-3) * (2 * normalized(3)) * sr;
         c.chBase = 3.6e-3 * sr;
-        c.chMix = u(4);
+        c.chMix = normalized(4);
         c.chLevel = 1.0 / (1 + 0.5 * c.chMix);
-
+    }
+    void update_delay() {
+        auto& c = coefficients;
+        c.dlType = std::min(2, p[6] * 3 / 65536);
         const double dsec = p[7] > 32767 ? DL_BEATS[std::min(10, p[9] * 11 / 65536)] * 60.0 / bpm
-                                        : 0.01 * p800math::pow(200.0, u(8));
+                                        : 0.01 * p800math::pow(200.0, normalized(8));
         c.dlTarget = std::min(dsec, 2.5) * sr;
-        c.dlFeedback = 0.95 * u(10);
-        c.dlMix = u(12);
+        c.dlFeedback = 0.95 * normalized(10);
+        c.dlMix = normalized(12);
         c.dlDrive = c.dlType == 0 ? 1.6 : 1.2;
         c.dlWidth = 0.011 * sr;
         c.wowStep = (c.dlType == 0 ? 0.55 : 0.3) / sr;
         c.flutterStep = 5.8 / sr;
-        const double toneHz = c.dlType == 0 ? 1500 * p800math::pow(6.0, u(11)) :
-                              c.dlType == 1 ? 900 * p800math::pow(5.0, u(11)) : 2500 * p800math::pow(7.0, u(11));
+        const double toneHz = c.dlType == 0 ? 1500 * p800math::pow(6.0, normalized(11)) :
+                              c.dlType == 1 ? 900 * p800math::pow(5.0, normalized(11)) : 2500 * p800math::pow(7.0, normalized(11));
         tone_l.lp(toneHz, sr); tone_r.lp(toneHz, sr);
         hp_a = 1.0 - p800math::exp(-2 * PI * 70 / sr);
-
-        const double size = u(15), damp = u(17);
+    }
+    void update_reverb() {
+        auto& c = coefficients;
+        const int rvType = std::min(2, p[14] * 3 / 65536);
+        const double size = normalized(15), damp = normalized(17);
         const double rt60 = rvType == 0 ? 0.6 + 3.4 * size : rvType == 1 ? 1.2 + 7.0 * size : 3.0 + 17.0 * size;
         const double scale = rvType == 0 ? 0.55 + 0.25 * size : rvType == 1 ? 0.9 + 0.6 * size : 1.4 + 1.2 * size;
         const double dampHz = (rvType == 0 ? 12000 : rvType == 1 ? 8000 : 6000) * p800math::pow(0.12, damp);
         c.rvDamping = 1.0 - p800math::exp(-2 * PI * dampHz / sr);
         c.rvStep = (rvType == 2 ? 0.35 : 0.8) / sr;
         c.rvDepth = (rvType == 2 ? 0.0024 : rvType == 1 ? 0.0006 : 0.0003) * sr;
-        c.rvMix = u(18);
-        c.shimmer = rvType == 2 ? u(19) : 0.0;
-        c.preN = static_cast<int>(u(16) * 0.2 * sr);
+        c.rvMix = normalized(18);
+        c.shimmer = rvType == 2 ? normalized(19) : 0.0;
+        c.preN = static_cast<int>(normalized(16) * 0.2 * sr);
         c.grainLength = 0.1 * sr;
         c.grainStep = 1.0 / c.grainLength;
         for (int i = 0; i < 8; ++i) {
@@ -231,7 +260,6 @@ private:
             c.rvGain[i] = p800math::pow(10.0, -3.0 * c.rvDelay[i] / (rt60 * sr)) * (1.0 - 0.12 * c.shimmer);
         }
         for (auto& stage : dif) stage.g = rvType == 0 ? 0.75 : 0.65;
-        coefficientsDirty = false;
     }
 
     double sr = 48000, bpm = 120;

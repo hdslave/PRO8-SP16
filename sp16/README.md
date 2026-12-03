@@ -44,7 +44,7 @@ qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot \
   /sdk/build-unit/conformance/sp16plugins-check --unit -j 3 build/sp16-unit/PRO8.clap
 ```
 
-Unzip the SP-16 package at the stick root. It places `PRO8.clap` in `Plugins/` and documentation in `PluginDocs/PRO8-docs/`. To create the package from the unit binary, run `sp16/package.sh build/sp16-unit/PRO8.clap build/PRO8-0.1.3-sp16.zip`.
+Unzip the SP-16 package at the stick root. It places `PRO8.clap` in `Plugins/` and documentation in `PluginDocs/PRO8-docs/`. To create the package from the unit binary, run `sp16/package.sh build/sp16-unit/PRO8.clap build/PRO8-0.1.4-sp16.zip`.
 
 ## License
 
@@ -57,3 +57,5 @@ The panel uses Barlow Condensed by the Barlow Project Authors and the original P
 The SP-16 build retains the calibrated oscillators, four-pole filter, 2× oversampling and the original stereo effects. It keeps audio-rate math in native floating point and caches patch-dependent coefficients. It uses the same circuit model and a fixed eight-voice budget per instance. The ARM conformance and instruction-count checks run under QEMU. Sustained eight-voice playback with effects still needs a physical SP-16 timing check.
 
 Version 0.1.1 caches envelope rates, voice calibration and effects coefficients and writes the dry mono signal to both output channels after applying gain once. In Cortex-A9 emulation at 44.1 kHz, average instructions per 64-frame block with eight notes fell 22% dry, 21% with all three effects, and 19% with those effects and four sample-timed parameter changes per block, compared with 0.1.0.
+
+Version 0.1.4 reuses static oscillator pitch targets and shares identical filter modulation calculations across voices. In a 128-block comparison with 0.1.3 at 44.1 kHz, eight sustained notes used 13.3% fewer guest instructions dry, 17.9% fewer with filter LFO, chorus, delay and reverb, and 15.3% fewer with four additional sample-timed parameter edits per block. Across six factory patches, average block cost fell by 2.5% to 16.0%. Resetting a dry instance also avoids clearing unused effect buffers.

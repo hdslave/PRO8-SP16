@@ -66,6 +66,12 @@ struct Voice {
     double interval = 0;                                // unison chord interval (semitones)
     int uslot = -1; double pend_iv = 0;                 // unison slot (detune fan position), interval of a stolen voice's next note
     double rja = 0, rjb = 0, rjf = 1;
+#ifdef PRO8_SP16
+    double vintageA = 0, vintageB = 0;
+    struct PitchTargets { double a, b; } staticPitch{};
+    static constexpr int uncachedSlot = -2; // -1 is the default unison slot
+    int cachedSlot = uncachedSlot;
+#endif
     Memo m_inca, m_incb, m_hfa, m_hfb;
     Memo2 m_vint;
 #ifndef PRO8_SP16
@@ -138,10 +144,15 @@ public:
     bool on(int i) const { return i < pool() && (i >= NV_HW || (mask >> i & 1)); }
     void set_calibrated_output(bool on) { cal = on; }   // level = Scarlett dBFS of the recordings
     void set_seed(uint32_t s) { rng.seed(s); for (int i = 0; i < NV; ++i) V[i].rs = 0x9E3779B97F4A7C15ULL * (uint64_t)(i + 1) ^ s; }
-    void set_threads(int n);
+    void set_threads(int n); // worker threads for the voices (0 = all on the calling thread)
     // user settings, per engine (several plugin instances): character amount, extra vintage, oscillator spread, master tune (cents)
     void set_character(double vint, double vint_x, double spread);
-    void set_master_tune(double cents) { u_tune = cents; }   // worker threads for the voices (0 = all on the calling thread)
+    void set_master_tune(double cents) {
+#ifdef PRO8_SP16
+        if (u_tune != cents) invalidate_pitch_targets();
+#endif
+        u_tune = cents;
+    }
     void midi(uint8_t st, uint8_t d1, uint8_t d2);
     void note_on(int n, int v);
     void note_on_poly(int n, int v);
@@ -153,7 +164,11 @@ public:
     void reset_runtime();
     bool sounding(int key = -1) const;
     void set_arp_gate(double gate) { arp_gate = gate; }
-    void set_tuning_expression(double semitones) { tuning_expression = semitones * 100; }
+    void set_tuning_expression(double semitones) {
+        const double cents = semitones * 100;
+        if (tuning_expression != cents) invalidate_pitch_targets();
+        tuning_expression = cents;
+    }
 #endif
 
 private:
@@ -190,15 +205,18 @@ private:
         double pwmAmount, lfoCents, ampVelocity, filterVelocity, filterEnv, cutoff, warp, cutoffLevel;
         double polyEnv, polyPitch, polyFilter, noiseLevel, keytrack;
         int keyReference;
-        bool pitchLfoA, pitchLfoB, pulseLfo, filterLfo;
+        bool pitchLfoA, pitchLfoB, pulseLfo, filterLfo, dynamicPitch;
     } controls{};
     struct VoiceCharacter {
         double cutoffScale = 1.0, cutoffSlope = 0.0, resonance = 1.0;
     } character[NV_HW];
     double tuningSpread = 0.0, driftSpread = 1.0;
-    Memo2 oscPitchA, oscPitchB;
+    Memo2 oscPitchA, oscPitchB, sharedWarp;
     bool controls_dirty = true;
     void update_controls();
+    Voice::PitchTargets oscillator_targets(const Voice& v, int index, double vibrato, double lfoCents) const;
+    void invalidate_pitch_targets() { for (auto& voice : V) voice.cachedSlot = Voice::uncachedSlot; }
+    void update_oscillator_drift(Voice& voice) const;
 #endif
     double last_pitch = -1;                          // last note played (glide start for a voice without history)
     Voice V[NV];
