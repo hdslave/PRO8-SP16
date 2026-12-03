@@ -169,46 +169,6 @@ double Env::tick(double dt, double Ta, double Td, double S, double Tr, bool exp)
     return lv;
 }
 
-#ifdef PRO8_SP16
-double Env::tick(const Rates& rates) {
-    switch (st) {
-    case Idle:
-        lv = 0;
-        break;
-    case Attack:
-        if (rates.exponential) lv += (EXP_ATT_TARGET - lv) * rates.attack;
-        else lv += rates.attack;
-        if (lv >= 1.0) { lv = 1.0; st = Decay; }
-        break;
-    case Decay:
-        if (rates.exponential) {
-            const double target = rates.sustain - (under < 0 ? EXP_FALL_UNDER : under) * (1.0 - rates.sustain);
-            lv = target + (lv - target) * rates.decay;
-        } else {
-            lv -= rates.decay;
-        }
-        if (lv <= rates.sustain + (rates.exponential ? 1e-4 : 0.0)) {
-            lv = rates.sustain;
-            st = Sustain;
-        }
-        break;
-    case Sustain:
-        lv = rates.sustain;
-        break;
-    case Release:
-        if (rates.exponential) {
-            const double target = -(under < 0 ? EXP_FALL_UNDER : under);
-            lv = target + (lv - target) * rates.release;
-        } else {
-            lv -= rates.release;
-        }
-        if (lv <= (rates.exponential ? 1e-4 : 0.0)) { lv = 0; st = Idle; }
-        break;
-    }
-    return lv;
-}
-#endif
-
 Engine::Engine(double s) {
 #ifdef PRO8_SP16
     mono_held.reserve(128);
@@ -363,14 +323,14 @@ void Engine::update_filter(Voice& v, int i, double oct) {
     if (u_vx > 0) wc *= v.rjf;
     if (u_vint > 0)
         wc *= v.m_vint(wc, u_vint, [&](double w, double) {
-            const double shift = character[i].cutoffSlope * p800math::log2(std::max(w, 1.0) / 1000.0);
+            const double shift = character[i].cutoffSlope * p800math::log2_normal(std::max(w, 1.0) / 1000.0);
             return character[i].cutoffScale * p800math::exp2_near_zero(shift);
         });
     wc = std::clamp(wc, GB_WC_MIN, std::min(GB_WC_MAX, 0.42 * sr));
     if (coef.hz != wc) {
         coef.hz = wc;
-        const double gl = p800math::tan(PI * std::min(wc + GB_LEAK_HZ, 0.45 * sr) * dt);
-        const double gq = p800math::tan(PI * std::min(GB_RQ * wc, 0.42 * sr) * dt);
+        const double gl = p800math::tan_positive(PI * std::min(wc + GB_LEAK_HZ, 0.45 * sr) * dt);
+        const double gq = p800math::tan_positive(PI * std::min(GB_RQ * wc, 0.42 * sr) * dt);
         coef.gl = gl / (1 + gl);
         coef.gq = gq / (1 + gq);
         coef.h1 = 1 - coef.gl;
@@ -379,7 +339,7 @@ void Engine::update_filter(Voice& v, int i, double oct) {
         coef.g2 = coef.g * coef.g;
         coef.a = coef.g2 * coef.g2 - GB_RHF * coef.g2 - (GB_R - GB_RHF) * coef.gq * coef.g2;
         // The clamped 39.4 Hz to 36 kHz range keeps this exponent within one tenth of an octave.
-        coef.kSlope = p800math::exp2_fraction(p800math::log2(wc / 1000.0) * GB_KSLOPE);
+        coef.kSlope = p800math::exp2_fraction(p800math::log2_normal(wc / 1000.0) * GB_KSLOPE);
     }
 }
 
@@ -391,6 +351,11 @@ void Engine::update_keytrack(Voice& voice) const {
 void Engine::update_velocity(Voice& voice) const {
     voice.ampVelocityGain = 1.0 - controls.ampVelocity * (1.0 - voice.velocityCurve);
     voice.filterVelocityGain = 1.0 - controls.filterVelocity * (1.0 - voice.velocity);
+}
+
+void Engine::update_resonance_gain() {
+    for (int i = 0; i < NV_HW; ++i)
+        resonanceGain[i] = controls.resonance * character[i].resonance * RES_SCALE;
 }
 
 void Engine::update_filter_bend() {
@@ -408,25 +373,39 @@ void Engine::update_controls() {
     const auto release = [](double x, int speed) {
         return speed ? interp(REL_T_SLOW, x, true) : interp(REL_T_FAST, x, true);
     };
-    const auto envelope = [&](double ta, double td, double sustain, double tr, bool exponential) {
-        if (!exponential) return Env::Rates{dt / ta, dt / td, sustain, dt / tr, false};
-        return Env::Rates{1.0 - p800math::exp(-dt / (EXP_ATT_TAU * ta)),
-                          p800math::exp(-dt / (EXP_FALL_TAU * td)), sustain,
-                          p800math::exp(-dt / (EXP_FALL_TAU * tr)), true};
+    const auto envelope = [&](double ta, double td, double sustain, double tr, bool exponential, double undershoot) {
+        Env::Rates rates{};
+        rates.sustain = sustain;
+        rates.exponential = exponential;
+        if (exponential) {
+            rates.attack = 1.0 - p800math::exp(-dt / (EXP_ATT_TAU * ta));
+            rates.decay = p800math::exp(-dt / (EXP_FALL_TAU * td));
+            rates.release = p800math::exp(-dt / (EXP_FALL_TAU * tr));
+            rates.attackTarget = EXP_ATT_TARGET;
+            rates.decayTarget = sustain - undershoot * (1.0 - sustain);
+            rates.releaseTarget = -undershoot;
+            rates.releaseEnd = 1e-4;
+        } else {
+            rates.attack = dt / ta;
+            rates.decay = dt / td;
+            rates.release = dt / tr;
+        }
+        rates.decayEnd = sustain + rates.releaseEnd;
+        return rates;
     };
     // A moving filter or oscillator knob should not recalculate envelope time curves.
     const std::array ampInputs{P.ae_a, P.ae_d, P.ae_s, P.ae_r, double(P.ae_speed), double(P.ae_shape), dt};
     if (ampInputs != controls.ampInputs) {
         controls.ampInputs = ampInputs;
         controls.ampRates = envelope(attack(P.ae_a, P.ae_speed), decay(P.ae_d, P.ae_speed),
-                                     interp(SUSTAIN, P.ae_s), release(P.ae_r, P.ae_speed), P.ae_shape);
+                                     interp(SUSTAIN, P.ae_s), release(P.ae_r, P.ae_speed), P.ae_shape, EXP_FALL_UNDER);
     }
     const std::array filterInputs{P.fe_a, P.fe_d, P.fe_s, P.fe_r, double(P.fe_speed), double(P.fe_shape), dt};
     if (filterInputs != controls.filterInputs) {
         controls.filterInputs = filterInputs;
         controls.filterReleaseTime = FENV_T * release(P.fe_r, P.fe_speed);
         controls.filterRates = envelope(FENV_T * attack(P.fe_a, P.fe_speed), FENV_T * decay(P.fe_d, P.fe_speed),
-                                        P.fe_s / 65535.0, controls.filterReleaseTime, P.fe_shape);
+                                        P.fe_s / 65535.0, controls.filterReleaseTime, P.fe_shape, 0.0);
     }
 
     const auto pitch = [](double knob, double mode) { return freq_cents(static_cast<int>(mode), knob); };
@@ -436,7 +415,11 @@ void Engine::update_controls() {
     controls.fineB = fine > 0 ? fine / 32767.0 * 25.5 : fine / 32768.0 * 22.0;
     controls.mixA = mixer_gain(P.vol_a);
     controls.mixB = mixer_gain(P.vol_b);
-    controls.resonance = interp(GB_RES_K, P.res);
+    const double resonance = interp(GB_RES_K, P.res);
+    if (controls.resonance != resonance) {
+        controls.resonance = resonance;
+        update_resonance_gain();
+    }
     controls.modDelay = interp(MOD_DELAY_S, P.mod_delay);
     controls.pitchLfoA = (P.lfo_target & 1) && ((P.lfo_target & 8) || !(P.lfo_target & 24));
     controls.pitchLfoB = (P.lfo_target & 1) && ((P.lfo_target & 16) || !(P.lfo_target & 24));
@@ -505,6 +488,7 @@ void Engine::set_character(double vint, double vint_x, double spread) {
                 character[i] = {};
             }
         }
+        update_resonance_gain();
     }
     tuningSpread = vint * spread;
     driftSpread = 1.0 + 2.0 * vint_x;
@@ -976,11 +960,25 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     }
     // VCO range floor (~27.5 Hz on the unit: poly-mod env / free mode cannot go lower)
 #ifdef PRO8_SP16
-    const auto phaseIncrement = [&](double cents) {
-        return std::clamp(440.0 * p800math::exp2(cents / 1200.0), VCO_MIN_HZ, 0.45 * sr) * dt;
+    const auto phaseIncrement = [&](double power) {
+        return std::clamp(440.0 * power, VCO_MIN_HZ, 0.45 * sr) * dt;
     };
-    const double inc_a = v.m_inca(ca, phaseIncrement);
-    const double inc_b = v.m_incb(cb, phaseIncrement);
+#if defined(__arm__)
+    // On Cortex-A9, evaluating both pitches together shares polynomial constants
+    // and avoids repeating the range reduction as each pitch drifts.
+    if (ca != v.m_inca.in && cb != v.m_incb.in) {
+        const auto a = v.octaveA.reduce(ca / 1200.0);
+        const auto b = v.octaveB.reduce(cb / 1200.0);
+        v.m_inca = {ca, phaseIncrement(a.scale * p800math::exp2_fraction(a.fraction))};
+        v.m_incb = {cb, phaseIncrement(b.scale * p800math::exp2_fraction(b.fraction))};
+    } else
+#endif
+    {
+        const auto increment = [&](double cents) { return phaseIncrement(p800math::exp2(cents / 1200.0)); };
+        v.m_inca(ca, increment);
+        v.m_incb(cb, increment);
+    }
+    const double inc_a = v.m_inca.out, inc_b = v.m_incb.out;
 #else
     double inc_a = std::clamp(440.0 * v.m_inca(ca, [](double c) { return p800math::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt,
            inc_b = std::clamp(440.0 * v.m_incb(cb, [](double c) { return p800math::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt;
@@ -1129,7 +1127,7 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     const double Gl = coef.gl, H1 = coef.h1, Gq = coef.gq, ain = coef.ain;
     const double G = coef.g, G2 = coef.g2, A = coef.a;
     const double Gh = resonance_hp, Sq = (1 - Gq) * v.s[4];
-    const double K = controls.resonance * character[i].resonance * RES_SCALE * coef.kSlope;
+    const double K = resonanceGain[i] * coef.kSlope;
 #else
     double wk = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
     double wc;
@@ -1167,6 +1165,9 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     }
     u = GB_STG_ONE != 0 ? GB_STG_ONE * cell(GB_STG_ONE * u, GB_STG_VS, GB_STG_E) : GB_STG_VS * ftanh(u / GB_STG_VS);   // stage-1 cell input limit
     double y2 = 0, y = u;
+#if defined(PRO8_SP16) && defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 4
+#endif
     for (int st = 0; st < 4; ++st) {   // stages 2-4: each V3320 cell has its own input current limit (GB_STG2; 0 = off)
         if (st > 0 && GB_STG2 > 0) y = GB_STG_ONE != 0 ? GB_STG_ONE * cell(GB_STG_ONE * y, GB_STG2, GB_STG_E) : GB_STG2 * ftanh(y / GB_STG2);
         double vv = (ain * y - v.s[st]) * Gl; double o = vv + v.s[st]; v.s[st] = o + vv; y = o; if (st == 1) y2 = y; }
@@ -1185,6 +1186,26 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
     // lfo_target bit 64 ("VCA" in the community docs): no effect on the unit (m_lfo_dest)
     return y * vca;
 }
+
+#ifdef PRO8_SP16
+// Adjacent outputs share coefficients and overlapping history. Each sum keeps
+// the original tap order, including the final unpaired center sample.
+template<int Frames>
+void Engine::decimate_frames(const double* history, float* out, double gain) const {
+    constexpr int midpoint = DEC_TAPS / 2;
+    double sums[Frames]{};
+    for (int k = 0; k < midpoint; ++k) {
+        for (int i = 0; i < Frames; ++i) {
+            const double* window = history + 2 * i;
+            sums[i] += dec_h[k] * (window[k] + window[DEC_TAPS - 1 - k]);
+        }
+    }
+    for (int i = 0; i < Frames; ++i) {
+        sums[i] += dec_h[midpoint] * history[midpoint + 2 * i];
+        out[i] = static_cast<float>(sums[i] * gain);
+    }
+}
+#endif
 
 void Engine::render(float* out, int n) {
 #ifdef PRO8_SP16
@@ -1251,7 +1272,7 @@ void Engine::render(float* out, int n) {
         case 0: lfo = p < 0.5 ? 1.0 : -1.0; break;
         case 1: lfo = p < 0.5 ? 4 * p - 1 : 3 - 4 * p; break;
         case 2: lfo = lfo_rand; break;
-        case 3: lfo = p800math::sin(2 * PI * p); break;
+        case 3: lfo = p800math::sin_phase(2 * PI * p); break;
         case 5: lfo = 2 * p - 1; break;
         default: lfo = 0; break;
         }
@@ -1291,28 +1312,30 @@ void Engine::render(float* out, int n) {
         { double o = lp1_b * y + lp1_b * lp1_x - lp1_a * lp1_y; lp1_x = y; lp1_y = o; y = o; }
         { double o = bq_b0 * y + bq_z1; bq_z1 = bq_b1 * y - bq_a1 * o + bq_z2; bq_z2 = bq_b2 * y - bq_a2 * o; y = o; }
 #ifdef PRO8_SP16
-        dec_buf[dec_pos + DEC_TAPS] = y;
+        dec_buf[dec_pos + DEC_HISTORY] = y;
 #endif
         dec_buf[dec_pos] = y;
-        if (++dec_pos == DEC_TAPS) dec_pos = 0;
+        if (++dec_pos == DEC_HISTORY) dec_pos = 0;
         if (s & 1) {
 #ifdef PRO8_SP16
-            // The centered Kaiser FIR is symmetric. Fold its two sides within
-            // contiguous windows from the mirrored history buffer.
+            const int frame = s >> 1;
+            // Flush a partial group at the caller's render boundary.
+            const int group = frame % FIR_LANES + 1;
+            if (group != FIR_LANES && frame + 1 != n) return;
             const double* history = dec_buf + dec_pos;
-            constexpr int midpoint = DEC_TAPS / 2;
-            double acc = 0;
-#if defined(__GNUC__)
-#pragma GCC unroll 47
-#endif
-            for (int k = 0; k < midpoint; ++k)
-                acc += dec_h[k] * (history[k] + history[DEC_TAPS - 1 - k]);
-            acc += dec_h[midpoint] * history[midpoint];
+            float* first = out + frame + 1 - group;
+            if (group == FIR_LANES) {
+                decimate_frames<FIR_LANES>(history, first, gain);
+            } else {
+                history += 2 * (FIR_LANES - group);
+                for (int i = 0; i < group; ++i)
+                    decimate_frames<1>(history + 2 * i, first + i, gain);
+            }
 #else
             double acc = 0; int j = dec_pos;
             for (int k = 0; k < DEC_TAPS; ++k) { acc += dec_h[k] * dec_buf[j]; j = (j + 1) % DEC_TAPS; }
-#endif
             out[s >> 1] = (float)(acc * gain);
+#endif
         }
     };
     const int N = std::max(nvoices, pool()), S = 2 * n;

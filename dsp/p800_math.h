@@ -18,6 +18,7 @@ using std::pow;
 using std::sin;
 using std::tan;
 using std::tanh;
+inline double sin_phase(double x) { return std::sin(x); }
 #else
 // The unit's glibc 2.13 libm evaluates double arithmetic in software. Keep the
 // synth's audio-rate functions on the VFP unit with bounded range reductions.
@@ -37,17 +38,49 @@ inline double exp2_fraction(double fraction)
         t * (1.0 / 40320 + t * (1.0 / 362880 + t * (1.0 / 3628800))))))))));
 }
 
+inline int octave_exponent(double shifted)
+{
+    const int truncated = static_cast<int>(shifted);
+    return truncated - (truncated > shifted);
+}
+
+inline double octave_scale(int exponent)
+{
+    const uint64_t bits = uint64_t(exponent + 1023) << 52;
+    double scale;
+    std::memcpy(&scale, &bits, sizeof scale);
+    return scale;
+}
+
 inline double exp2(double x)
 {
     if (!(x > -1021.0 && x < 1023.0)) return std::exp2(x);
-    const double shifted = x + 0.5;
-    const int truncated = static_cast<int>(shifted);
-    const int exponent = truncated - (truncated > shifted);
-    uint64_t raw = uint64_t(exponent + 1023) << 52;
-    double scale;
-    std::memcpy(&scale, &raw, sizeof scale);
-    return scale * exp2_fraction(x - exponent);
+    const int exponent = octave_exponent(x + 0.5);
+    return octave_scale(exponent) * exp2_fraction(x - exponent);
 }
+
+// Small pitch changes usually stay in the same octave. Test the same shifted
+// value as exp2 so the half-octave boundaries round identically.
+class OctaveCache {
+    double lower = 0.0, upper = 1.0, scale = 1.0;
+public:
+    struct Parts { double scale, fraction; };
+    Parts reduce(double octaves)
+    {
+        const double shifted = octaves + 0.5;
+        if (!(shifted >= lower && shifted < upper)) {
+            if (!(octaves > -1021.0 && octaves < 1023.0)) return {std::exp2(octaves), 0.0};
+            const int exponent = octave_exponent(shifted);
+            // At the two extreme octaves this interval straddles the libm fallback.
+            if (exponent == -1021 || exponent == 1023)
+                return {octave_scale(exponent), octaves - exponent};
+            lower = exponent;
+            upper = exponent + 1;
+            scale = octave_scale(exponent);
+        }
+        return {scale, octaves - lower};
+    }
+};
 
 // Cutoff calibration and moderate filter modulation usually stay within a quarter octave.
 inline double exp2_near_zero(double x)
@@ -55,9 +88,9 @@ inline double exp2_near_zero(double x)
     return std::fabs(x) < 0.25 ? exp2_fraction(x) : p800math::exp2(x);
 }
 
-inline double log2(double x)
+// Positive, normal binary64 input. Filter calibration stays inside this range.
+inline double log2_normal(double x)
 {
-    if (!(x >= 0x1p-1022 && std::isfinite(x))) return std::log2(x);
     uint64_t bits;
     std::memcpy(&bits, &x, sizeof bits);
     int exponent = static_cast<int>(bits >> 52) - 1023;
@@ -75,6 +108,12 @@ inline double log2(double x)
     return exponent + 2.885390081777926815 * logMantissa;
 }
 
+inline double log2(double x)
+{
+    if (!(x >= 0x1p-1022 && std::isfinite(x))) return std::log2(x);
+    return log2_normal(x);
+}
+
 inline double exp(double x) { return p800math::exp2(x * 1.442695040888963407); }
 inline double log(double x) { return p800math::log2(x) * 0.6931471805599453094; }
 
@@ -86,10 +125,8 @@ inline double pow(double base, double exponent)
 }
 
 inline constexpr double pi = 3.14159265358979323846;
-inline double sin(double x)
+inline double sin_reduced(double x)
 {
-    if (!(std::fabs(x) <= 4 * pi)) return std::sin(x);
-    x -= 2 * pi * p800math::floor(x / (2 * pi) + 0.5);
     if (x > pi * 0.5) x = pi - x;
     else if (x < -pi * 0.5) x = -pi - x;
     const double s = x * x;
@@ -98,11 +135,25 @@ inline double sin(double x)
         s * (-1.0 / 1307674368000 + s * (1.0 / 355687428096000)))))))));
 }
 
-inline double cos(double x) { return p800math::sin(x + pi * 0.5); }
-inline double tan(double x)
+inline double sin(double x)
 {
-    if (!(std::fabs(x) < pi * 0.5)) return std::tan(x);
-    const double angle = std::fabs(x);
+    if (!(std::fabs(x) <= 4 * pi)) return std::sin(x);
+    return sin_reduced(x - 2 * pi * p800math::floor(x / (2 * pi) + 0.5));
+}
+
+inline double sin_phase(double x)
+{
+    if (!(x >= 0.0 && x <= 2.5 * pi)) return p800math::sin(x);
+    // The wrapped phase can cross one turn in this range. Keep the same
+    // rounding at half a turn as the general range reduction.
+    if (x / (2 * pi) + 0.5 >= 1.0) x -= 2 * pi;
+    return sin_reduced(x);
+}
+
+inline double cos(double x) { return p800math::sin(x + pi * 0.5); }
+// Both filter pole angles are bounded by their sample-rate clamps to [0, pi/2).
+inline double tan_positive(double angle)
+{
     const bool reciprocal = angle > pi * 0.25;
     const double r = reciprocal ? pi * 0.5 - angle : angle;
     const double s = r * r;
@@ -110,7 +161,13 @@ inline double tan(double x)
         s * (1.0 / 362880 + s * (-1.0 / 39916800 + s * (1.0 / 6227020800)))))));
     const double cosine = 1 + s * (-1.0 / 2 + s * (1.0 / 24 + s * (-1.0 / 720 +
         s * (1.0 / 40320 + s * (-1.0 / 3628800 + s * (1.0 / 479001600))))));
-    return std::copysign(reciprocal ? cosine / sine : sine / cosine, x);
+    return reciprocal ? cosine / sine : sine / cosine;
+}
+
+inline double tan(double x)
+{
+    if (!(std::fabs(x) < pi * 0.5)) return std::tan(x);
+    return std::copysign(tan_positive(std::fabs(x)), x);
 }
 
 inline double tanh(double x)

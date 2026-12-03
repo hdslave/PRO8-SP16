@@ -143,8 +143,8 @@ public:
             if (dlOn) {
                 dcur += (c.dlTarget - dcur) * (c.dlType == 0 ? 0.00008 : 0.0004);
                 double wob = 0;
-                if (c.dlType == 0) { wph += c.wowStep; fph += c.flutterStep; if (wph >= 1) wph -= 1; if (fph >= 1) fph -= 1; wob = (0.0011 * p800math::sin(2 * PI * wph) + 0.00018 * p800math::sin(2 * PI * fph)) * sr; }
-                if (c.dlType == 1) { wph += c.wowStep; if (wph >= 1) wph -= 1; wob = 0.0007 * p800math::sin(2 * PI * wph) * sr; }
+                if (c.dlType == 0) { wph += c.wowStep; fph += c.flutterStep; if (wph >= 1) wph -= 1; if (fph >= 1) fph -= 1; wob = (0.0011 * p800math::sin_phase(2 * PI * wph) + 0.00018 * p800math::sin_phase(2 * PI * fph)) * sr; }
+                if (c.dlType == 1) { wph += c.wowStep; if (wph >= 1) wph -= 1; wob = 0.0007 * p800math::sin_phase(2 * PI * wph) * sr; }
                 double d = std::max(2.0, dcur + wob), yl, yr;
                 if (c.dlType == 2) {   // digital ping-pong: L -> R -> L
                     yl = dlL.tap(d); yr = dlR.tap(d);
@@ -167,7 +167,7 @@ public:
                 mph += c.rvStep; if (mph >= 1) mph -= 1;
 #ifdef PRO8_SP16
                 const double phase = 2 * PI * mph;
-                const double sine = p800math::sin(phase), cosine = p800math::cos(phase);
+                const double sine = p800math::sin_phase(phase), cosine = p800math::sin_phase(phase + PI * 0.5);
                 constexpr double diagonal = 0.7071067811865475244;
                 const double rising = (sine + cosine) * diagonal, falling = (cosine - sine) * diagonal;
                 const double modulation[] = {sine, rising, cosine, falling, -sine, -rising, -cosine, -falling};
@@ -185,7 +185,7 @@ public:
                 if (c.shimmer > 0) {   // octave up: two crossfaded grains reading at double speed
                     sh.push(0.5 * (o[0] + o[3]));
                     gph += c.grainStep; if (gph >= 1) gph -= 1;
-                    auto grain = [&](double ph) { double d = c.grainLength * (1 - ph) + 2; return sh.tap(d) * p800math::sin(PI * ph); };
+                    auto grain = [&](double ph) { double d = c.grainLength * (1 - ph) + 2; return sh.tap(d) * p800math::sin_phase(PI * ph); };
                     const double shifted = gph + 0.5;
                     shv = c.shimmer * 0.18 * (grain(gph) + grain(shifted < 1.0 ? shifted : shifted - 1.0));
                 }

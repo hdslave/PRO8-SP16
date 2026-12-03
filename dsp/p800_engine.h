@@ -9,6 +9,9 @@
 #include <random>
 #include <vector>
 #include "p800_patch.h"
+#ifdef PRO8_SP16
+#include "p800_math.h"
+#endif
 
 namespace p800 {
 
@@ -33,8 +36,43 @@ struct Env {
     struct Rates {
         double attack, decay, sustain, release;
         bool exponential;
+        double attackTarget, decayTarget, releaseTarget, decayEnd, releaseEnd;
     };
-    double tick(const Rates& rates);
+    double tick(const Rates& rates) {
+        switch (st) {
+        case Idle:
+            lv = 0;
+            break;
+        case Attack:
+            if (rates.exponential) lv += (rates.attackTarget - lv) * rates.attack;
+            else lv += rates.attack;
+            if (lv >= 1.0) { lv = 1.0; st = Decay; }
+            break;
+        case Decay:
+            if (rates.exponential) {
+                lv = rates.decayTarget + (lv - rates.decayTarget) * rates.decay;
+            } else {
+                lv -= rates.decay;
+            }
+            if (lv <= rates.decayEnd) {
+                lv = rates.sustain;
+                st = Sustain;
+            }
+            break;
+        case Sustain:
+            lv = rates.sustain;
+            break;
+        case Release:
+            if (rates.exponential) {
+                lv = rates.releaseTarget + (lv - rates.releaseTarget) * rates.release;
+            } else {
+                lv -= rates.release;
+            }
+            if (lv <= rates.releaseEnd) { lv = 0; st = Idle; }
+            break;
+        }
+        return lv;
+    }
 #endif
 };
 
@@ -48,6 +86,9 @@ struct Memo2 { double a = std::nan(""), b = 0, out = 0; template <class F> doubl
 struct Voice {
     int note = -1, vel = 0; bool gate = false; uint32_t age = 0;
 #ifdef PRO8_SP16
+#if defined(__arm__)
+    p800math::OctaveCache octaveA, octaveB;
+#endif
     double velocityCurve = 0, velocity = 0, ampVelocityGain = 1, filterVelocityGain = 1;
     double cachedPitch = std::nan(""), pitchCents = 0, oscDeviationA = 0, oscDeviationB = 0, pitchCorrection = 0;
     double keytrackOctaves = 0, keytrackCorrection = 0;
@@ -81,7 +122,20 @@ struct Voice {
 #endif
     uint64_t rs = 1;                                    // own noise generator (xorshift64*): voices share no state -> render on several cores
     double rnd() {
+#if defined(PRO8_SP16) && defined(__arm__)
+        // Each cross-word shift fits the ARM barrel shifter on a 32-bit XOR.
+        auto lo = static_cast<uint32_t>(rs);
+        auto hi = static_cast<uint32_t>(rs >> 32);
+        lo = (lo ^ (lo >> 12)) ^ (hi << 20);
+        hi ^= hi >> 12;
+        hi = (hi ^ (hi << 25)) ^ (lo >> 7);
+        lo ^= lo << 25;
+        lo = (lo ^ (lo >> 27)) ^ (hi << 5);
+        hi ^= hi >> 27;
+        rs = (uint64_t(hi) << 32) | lo;
+#else
         rs ^= rs >> 12; rs ^= rs << 25; rs ^= rs >> 27;
+#endif
         const uint64_t product = rs * 2685821657736338717ULL;
 #ifdef PRO8_SP16
         // Discard the same eleven low bits before combining the two native words.
@@ -199,9 +253,13 @@ private:
     static constexpr int DEC_TAPS = 95;
     double dec_h[DEC_TAPS] = {0};
 #ifdef PRO8_SP16
-    double dec_buf[2 * DEC_TAPS] = {0};
+    static constexpr int FIR_LANES = 4;
+    static constexpr int DEC_HISTORY = DEC_TAPS + 2 * (FIR_LANES - 1);
+    template<int Frames> void decimate_frames(const double* history, float* out, double gain) const;
+    double dec_buf[2 * DEC_HISTORY] = {0};
 #else
-    double dec_buf[DEC_TAPS] = {0};
+    static constexpr int DEC_HISTORY = DEC_TAPS;
+    double dec_buf[DEC_HISTORY] = {0};
 #endif
     int dec_pos = 0;
     double lp1_b = 1, lp1_a = 0, lp1_x = 0, lp1_y = 0, bq_b0 = 1, bq_b1 = 0, bq_b2 = 0, bq_a1 = 0, bq_a2 = 0, bq_z1 = 0, bq_z2 = 0;
@@ -235,6 +293,8 @@ private:
     struct VoiceCharacter {
         double cutoffScale = 1.0, cutoffSlope = 0.0, resonance = 1.0;
     } character[NV_HW];
+    double resonanceGain[NV_HW]{};
+    void update_resonance_gain();
     double tuningSpread = 0.0, driftSpread = 1.0;
     Memo2 oscPitchA, oscPitchB, sharedWarp;
     bool controls_dirty = true;

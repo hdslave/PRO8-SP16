@@ -70,4 +70,6 @@ Version 0.1.6 skips settled filter-control calculations and uses the existing fi
 
 Version 1.1.0 restores live MIDI pitch-wheel response on patches that route bend to the filter with the filter envelope amount, keyboard tracking and filter LFO modulation at zero.
 
-The unit download is `PRO8-1.1.0-sp16.zip`. The Linux ARM64 preview package runs in the hdslaveOS-SP16 desktop preview. The macOS SDK preview runs in the SP-16 screen host. For a Mac DAW, use the desktop installer.
+The current SP-16 preview reuses oscillator octave scales and envelope targets, computes resonance gain when the controls change, and evaluates four adjacent outputs of the 95-tap decimation filter together. With eight held notes at 44.1 kHz and 64 frames per block, the unit build used 6.26% fewer Cortex-A9 guest instructions than 1.1.0 dry, 5.95% fewer with filter LFO, chorus, delay and reverb, and 6.81% fewer with those effects and four sample-timed parameter edits per block. Across six factory patches, the reduction was 5.07–6.76%. These measurements used QEMU. Physical SP-16 callback time remains unmeasured.
+
+The released 1.1.0 unit download is `PRO8-1.1.0-sp16.zip`. The Linux ARM64 preview package runs in the hdslaveOS-SP16 desktop preview. The macOS SDK preview runs in the SP-16 screen host. For a Mac DAW, use the desktop installer.
