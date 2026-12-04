@@ -1,8 +1,8 @@
 # PRO8 for the TORAIZ SP-16
 
-![PRO8 1.1.1 on the SP-16: the Filter bank, rendered by the unit plug-in at the screen's native 780 × 285](../docs/media/sp16/pro8-sp16-filter.png)
+![PRO8 1.1.2 on the SP-16: the Filter bank, rendered by the unit plug-in at the screen's native 780 × 285](../docs/media/sp16/pro8-sp16-filter.png)
 
-PRO8 1.1.1 brings mtzvfilm's two-oscillator analog polysynth to the SP-16 as a stereo CLAP instrument for
+PRO8 1.1.2 brings mtzvfilm's two-oscillator analog polysynth to the SP-16 as a stereo CLAP instrument for
 [hdslaveOS-SP16](https://github.com/hdslave/hdslaveOS-SP16). It runs the same calibrated engine as the desktop
 PRO8, with eight voices per instance, the four-pole resonant filter, 2× oversampling and the arpeggiator. The
 effects are the BBD chorus, a tape, BBD or ping-pong delay, and a plate, hall or cloud reverb. All 100 PRO8 factory
@@ -14,7 +14,7 @@ remote-control pages and the SP-16 screen extensions, versions 2 and 1.
 
 ## Install
 
-1. Download `PRO8-1.1.1-sp16.zip` from the [1.1.1 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.1).
+1. Download `PRO8-1.1.2-sp16.zip` from the [1.1.2 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.2).
 2. Extract it at the root of the hdslaveOS-SP16 stick. It adds `Plugins/PRO8.clap` and this guide with the
    licenses in `PluginDocs/PRO8-docs/`.
 3. In hdslaveOS-SP16, make a **PLUGIN** track, choose **PRO8** from **SELECT PLUGIN**, then select **OPEN UI**.
@@ -96,24 +96,36 @@ Instead, it removes repeated work:
 - The 2× oversampling decimator computes four adjacent output samples together. Controls are smoothed only while
   they are moving.
 
-Each optimization was kept only if the renders matched the previous build sample for sample.
+- Denormals are flushed from the oscillator, filter and output states every 64 frames instead of on every sample,
+  and a non-finite filter output is caught in the voice sum instead of in each voice.
 
-Compared with 1.1.0, an eight-note chord with filter LFO, chorus, delay and reverb uses 12.4–12.6% fewer
-instructions per audio callback. With four sample-timed parameter edits per callback, the reduction is 11.3–11.5%.
-These figures cover three effects-mode combinations, measured with QEMU's Cortex-A9 emulation at 44.1 kHz and
-64 frames per callback. The [changelog](../CHANGELOG.md) lists the changes in each release.
+Each optimization was kept only if the renders matched the unoptimized build sample for sample. The one exception
+is the 64-frame denormal flush, which changes release tails only more than 600 dB below full scale.
+
+1.1.2 adds upstream PRO8 1.0.4's effect gating, delay tone filtering and reverb smoothing, which cost CPU. An
+eight-note chord with filter LFO, chorus, delay and reverb uses 5.5–6.2% more instructions per audio callback than
+1.1.1, and 7.0–7.8% fewer than 1.1.0. With four sample-timed parameter edits per callback, it uses 8.8–9.4% more
+than 1.1.1 and 2.9–3.6% fewer than 1.1.0. These figures cover three effects-mode combinations, measured with QEMU's
+Cortex-A9 emulation at 44.1 kHz and 64 frames per callback. The [changelog](../CHANGELOG.md) lists the changes in
+each release.
 
 ### What was tested
 
-- The unit plug-in passes all 43 sp16plugins conformance checks under Cortex-A9 emulation.
-- Its audio matches 1.1.1 Beta 2 bit for bit across all 100 factory patches, all 27 effects-mode combinations, and
-  a long eight-voice keyboard sequence with steals, retriggers and envelope edits.
+- The unit plug-in passes all 43 sp16plugins conformance checks under Cortex-A9 emulation. Its regression tests
+  include a released chord that must fall to exact silence, without subnormal output, whatever the callback sizes.
+- Its engine and effects match upstream PRO8 1.0.4's desktop output to within float rounding, except that the
+  output low-pass corners stay at 1.1.1's. Without effects, the 100 factory patches differ from 1.1.1 by at most
+  −73.6 dBFS, at the start of notes, because upstream now resets the pitch filters of a voice that starts from
+  silence. The effects sound different where the [changelog](../CHANGELOG.md) says they do.
+- The unit and Linux ARM64 release builds match the builds these checks ran on bit for bit across all 100 factory
+  patches, all 27 effects-mode combinations at 44.1, 48 and 96 kHz, and a long eight-voice keyboard sequence with
+  steals, retriggers and envelope edits.
 - An hdslaveOS-SP16 host test plays eight distinct pitches, independent releases, ninth-note stealing, sustain,
-  pitch bend and panic through the Linux ARM64 build. Its capture matches Beta 2 byte for byte.
-- The panel's 18 bank keys and all 108 encoder assignments are checked against the plug-in's remote-control pages.
-- PRO8 loads, opens its panel and follows the host's knob strip in the hdslaveOS-SP16 desktop preview.
+  pitch bend and panic through the Linux ARM64 build. Its capture matches 1.1.1 byte for byte.
+- The panel's 18 bank keys and all 108 encoder assignments are checked against the plug-in's remote-control pages,
+  and the panel images match 1.1.1 pixel for pixel.
 
-The unit plug-in was tested under emulation, and the Linux ARM64 build was tested in the desktop preview. CPU
+The unit plug-in was tested under emulation, and the Linux ARM64 build through the hdslaveOS-SP16 host test. CPU
 headroom on a physical SP-16 has not been measured for this release.
 
 ## Build
@@ -146,10 +158,10 @@ For the native DSP regression tests, configure the preview build with `-DBUILD_T
 `ctest --test-dir build/sp16-preview --output-on-failure`.
 
 To package the unit binary for the stick, run
-`sp16/package.sh build/sp16-unit/PRO8.clap build/PRO8-1.1.1-sp16.zip`.
+`sp16/package.sh build/sp16-unit/PRO8.clap build/PRO8-1.1.2-sp16.zip`.
 
-The release also includes two preview packages. `PRO8-1.1.1-sp16-linux-arm64-preview.zip` runs in the
-hdslaveOS-SP16 desktop preview. `PRO8-1.1.1-sp16-macos-preview.zip` runs in the SDK's SP-16 screen host on a Mac.
+The release also includes two preview packages. `PRO8-1.1.2-sp16-linux-arm64-preview.zip` runs in the
+hdslaveOS-SP16 desktop preview. `PRO8-1.1.2-sp16-macos-preview.zip` runs in the SDK's SP-16 screen host on a Mac.
 To use PRO8 in a Mac DAW, install the desktop edition.
 
 ## License

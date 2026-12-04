@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 — 2026-12-04
 
-Merges mtzvfilm's PRO8 1.0.4 (engine, effects and plug-in stability release) into the SP-16 port. The desktop
-render test matches upstream 1.0.4 bit for bit on macOS. The SP-16 engine and effects keep their optimizations
-and match upstream 1.0.4's desktop output to within float rounding (−150 dBFS or lower), except for the output
-low-pass corners below.
+This regular release replaces 1.1.1. It merges mtzvfilm's PRO8 1.0.4 (engine, effects and plug-in stability
+release) into the SP-16 port. The desktop render test matches upstream 1.0.4 bit for bit on macOS. The SP-16 engine
+and effects keep their optimizations and match upstream 1.0.4's desktop output to within float rounding (−150 dBFS
+or lower), except for the output low-pass corners below.
 
 The SP-16 build keeps the output low-pass corners of 1.1.1. Upstream 1.0.4 caps them at 0.45 of the oversampled
 rate, which at 44.1 kHz moves the second low-pass from 41 kHz to 39.69 kHz: 0.025 dB more at 15 kHz and 0.054 dB
@@ -18,23 +18,24 @@ Upstream 1.0.4 changes the SP-16 sound in these places:
 - A note that starts on a silent voice resets the sample-and-hold CV filters instead of gliding from the voice's
   previous pitch. When the 100 factory patches, which leave the effects off, are played in turn on one instance,
   this is the only difference from 1.1.1: at most −73.6 dBFS, at the start of notes.
-- Effects switched on or off fade with an 8 ms time constant, and an effect switched off clears its buffers
-  once it is silent. A type change fades the old type out before the new one fades in. The chorus
-  reads one sample later. Tape and BBD delay repeats are tone-filtered on both sides, and PingPong repeats are
-  high-passed at 70 Hz on both sides. Delay glide no longer depends on the sample rate. Reverb size and pre-delay
-  move smoothly, and the pre-delay reads between samples.
-- The arpeggiator takes the velocity of each new note, and the sustain pedal holds arpeggiated keys. Repeated
-  keys were already ignored on SP-16.
-- Voices above a lowered polyphony ring out. Denormals are flushed. A non-finite filter or output value is replaced with silence and the filter
-  state behind it is cleared; the desktop plug-ins also reset the engine and effects.
-- Aftertouch to the VCA and pitch bend to volume are active in the engine, but the SP-16 panel does not expose
-  them and no factory patch uses them.
+- Effects switched on or off fade with an 8 ms time constant, and an effect switched off clears its buffers once it
+  is silent. A type change fades the old type out before the new one fades in. The chorus reads one sample later.
+  Tape and BBD delay repeats are tone-filtered on both sides, and PingPong repeats are high-passed at 70 Hz on both
+  sides. Delay glide no longer depends on the sample rate. Reverb size and pre-delay move smoothly, and the
+  pre-delay reads between samples.
+- The arpeggiator takes the velocity of each new note, and the sustain pedal holds arpeggiated keys. Repeated keys
+  were already ignored on SP-16.
+- Voices above a lowered polyphony ring out. Denormals are flushed. A non-finite filter or output value is replaced
+  with silence and the filter state behind it is cleared; the desktop plug-ins also reset the engine and effects.
+- Aftertouch to the VCA and pitch bend to volume are active in the engine, but the SP-16 panel does not expose them
+  and no factory patch uses them.
 
 Other changes:
 
 - On SP-16 the merge costs more CPU than 1.1.1. An eight-note chord with filter LFO, chorus, delay and reverb uses
   5.5–6.2% more instructions per 64-frame callback in Cortex-A9 emulation at 44.1 kHz. With four sample-timed
-  parameter edits per callback it uses 8.8–9.4% more. Most of the increase is upstream's new effect gating, tone
+  parameter edits per callback it uses 8.8–9.4% more. It still uses fewer instructions than 1.1.0: 7.0–7.8% fewer
+  without parameter edits and 2.9–3.6% fewer with them. Most of the increase is upstream's new effect gating, tone
   filtering and reverb smoothing. To keep the rest down, the SP-16 engine flushes denormals from its oscillator,
   filter and output states every 64 frames instead of on every sample, tests the voice sum for a non-finite filter
   output instead of each voice, and caches the aftertouch and bend-to-volume conditions. In every build the effects
@@ -44,16 +45,16 @@ Other changes:
   headroom on a physical SP-16 has not been measured.
 - The SP-16 tests check that a released chord falls to exact silence without subnormal output, and that the tail
   does not depend on the callback sizes.
-- The SP-16 plug-in runs the effects until their fade-out has finished, so an effect switched off no longer
-  keeps its old tail.
-- The desktop plug-ins take upstream's panel fixes (fine Shift-drag, Delete disabled on empty slots), its
-  lock-free panel and tempo updates, its macOS class isolation, its note-choke and reset handling, and its
-  safer preset and settings files. Upstream 1.0.4 refuses to activate below 8 kHz or above 768 kHz. These
-  plug-ins accept any finite rate above 0 Hz, as 1.1.1 did, so they still pass the CLAP and VST3 validators'
-  sample-rate tests, which run from 1.2 kHz to 1.2 MHz, with finite output and no subnormals.
-- The desktop render test now covers the arpeggiator, poly-unison stealing, aftertouch, effect switching at
-  three sample rates, silent tails, and an effects reset after the reverb has settled. The Windows build compares
-  its output with upstream 1.0.4.
+- The SP-16 plug-in runs the effects until their fade-out has finished, so an effect switched off no longer keeps
+  its old tail.
+- The desktop plug-ins take upstream's panel fixes (fine Shift-drag, Delete disabled on empty slots), its lock-free
+  panel and tempo updates, its macOS class isolation, its note-choke and reset handling, and its safer preset and
+  settings files. Upstream 1.0.4 refuses to activate below 8 kHz or above 768 kHz. These plug-ins accept any finite
+  rate above 0 Hz, as 1.1.1 did, so they still pass the CLAP and VST3 validators' sample-rate tests, which run from
+  1.2 kHz to 1.2 MHz, with finite output and no subnormals.
+- The desktop render test now covers the arpeggiator, poly-unison stealing, aftertouch, effect switching at three
+  sample rates, silent tails, and an effects reset after the reverb has settled. The Windows build compares its
+  output with upstream 1.0.4.
 
 ## 1.1.1 — 2026-12-04
 
