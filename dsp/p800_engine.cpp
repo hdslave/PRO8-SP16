@@ -280,8 +280,16 @@ void Engine::set_sample_rate(double s) {
         dec_pos = 0;
     }
     {   // output stage of the unit (measured saw rolloff, every note): one-pole 14 kHz + two-pole 20 kHz Q 0.75 (bilinear)
+#ifdef PRO8_SP16
+        // SP-16 keeps the 1.1.1 corners, so the 41 kHz pole stays at 41 kHz at 44.1 kHz. A bilinear low-pass only needs
+        // its corner below the internal Nyquist frequency.
+        const auto inBand = [this](double hz) { return hz < 0.5 * sr ? hz : 0.49 * sr; };
+        double w1 = p800math::tan(PI * inBand(OUT_LP_HZ) / sr); lp1_b = w1 / (1 + w1); lp1_a = (w1 - 1) / (w1 + 1);
+        double w = p800math::tan(PI * std::min(OUT_LP2_HZ, 0.49 * sr) / sr), q = OUT_LP2_Q, n0 = 1 + w / q + w * w;
+#else
         double w1 = p800math::tan(PI * std::min(OUT_LP_HZ, 0.45 * sr) / sr); lp1_b = w1 / (1 + w1); lp1_a = (w1 - 1) / (w1 + 1);
         double w = p800math::tan(PI * std::min(OUT_LP2_HZ, 0.45 * sr) / sr), q = OUT_LP2_Q, n0 = 1 + w / q + w * w;
+#endif
         bq_b0 = w * w / n0; bq_b1 = 2 * bq_b0; bq_b2 = bq_b0; bq_a1 = 2 * (w * w - 1) / n0; bq_a2 = (1 - w / q + w * w) / n0;
     }
     vca_c = 1.0 - p800math::exp(-dt / 0.000665);   // firmware part; with the 723 Hz S&H RC in series the rise stays as measured (~2 ms 10-90 %)

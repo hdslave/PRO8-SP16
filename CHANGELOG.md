@@ -4,14 +4,20 @@
 
 Merges mtzvfilm's PRO8 1.0.4 (engine, effects and plug-in stability release) into the SP-16 port. The desktop
 render test matches upstream 1.0.4 bit for bit on macOS. The SP-16 engine and effects keep their optimizations
-and match upstream 1.0.4's desktop output to within float rounding (−150 dBFS or lower).
+and match upstream 1.0.4's desktop output to within float rounding (−150 dBFS or lower), except for the output
+low-pass corners below.
+
+The SP-16 build keeps the output low-pass corners of 1.1.1. Upstream 1.0.4 caps them at 0.45 of the oversampled
+rate, which at 44.1 kHz moves the second low-pass from 41 kHz to 39.69 kHz: 0.025 dB more at 15 kHz and 0.054 dB
+more at 20 kHz, with a small phase shift near the top of the band. The desktop plug-ins take that change; the
+SP-16 plug-in does not. Both rules give the same corners at 48 and 96 kHz, and the SP-16 output at 8–32 kHz
+matches 1.1.1.
 
 Upstream 1.0.4 changes the SP-16 sound in these places:
 
-- At 44.1 kHz the engine's second output low-pass is capped at 0.45 of the oversampled rate, 39.69 kHz instead of
-  41 kHz. This raises the response by at most 0.05 dB below 20 kHz. Nothing changes at 48 and 96 kHz. For a
-  chord played on a fresh instance of each of the 100 factory patches, which leave the effects off, this is the
-  only change.
+- A note that starts on a silent voice resets the sample-and-hold CV filters instead of gliding from the voice's
+  previous pitch. When the 100 factory patches, which leave the effects off, are played in turn on one instance,
+  this is the only difference from 1.1.1: at most −73.6 dBFS, at the start of notes.
 - Effects switched on or off fade with an 8 ms time constant, and an effect switched off clears its buffers
   once it is silent. A type change fades the old type out before the new one fades in. The chorus
   reads one sample later. Tape and BBD delay repeats are tone-filtered on both sides, and PingPong repeats are
@@ -19,8 +25,7 @@ Upstream 1.0.4 changes the SP-16 sound in these places:
   move smoothly, and the pre-delay reads between samples.
 - The arpeggiator takes the velocity of each new note, and the sustain pedal holds arpeggiated keys. Repeated
   keys were already ignored on SP-16.
-- A note that starts on a silent voice resets the sample-and-hold CV filters. Voices above a lowered polyphony
-  ring out. Denormals are flushed. A non-finite filter or output value is replaced with silence and the filter
+- Voices above a lowered polyphony ring out. Denormals are flushed. A non-finite filter or output value is replaced with silence and the filter
   state behind it is cleared; the desktop plug-ins also reset the engine and effects.
 - Aftertouch to the VCA and pitch bend to volume are active in the engine, but the SP-16 panel does not expose
   them and no factory patch uses them.
