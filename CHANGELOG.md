@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.3 — 2026-12-04
+
+This regular release replaces 1.1.2. It changes only the SP-16 panel. The sound is the same as 1.1.2, and the
+desktop plug-ins differ from 1.1.2 only in their version number.
+
+- The program slot, the bank number and the patch name share one display line above the bank keys, in that order.
+  The separate BANK window is gone.
+- The bank keys are 39 pixels tall instead of 32, with their labels centred. The display line and the three rows of
+  keys span the logo plate's height and end where the six controls end, with 5-pixel gaps throughout.
+- The whole layout sits 3 pixels lower, so the space above and below it is even: 9 and 10 pixels instead of 6
+  and 13.
+
 ## 1.1.2 — 2026-12-04
 
 This regular release replaces 1.1.1. It merges mtzvfilm's PRO8 1.0.4 (engine, effects and plug-in stability

@@ -17,17 +17,19 @@ using tpl::Canvas;
 using tpl::Rect;
 constexpr uint32_t black = 0xff080809, ivory = 0xffeadfcb, muted = 0xffb3aaa0;
 constexpr uint32_t glass = 0xff180e10, led = 0xffff493b, redInk = 0xffce392d;
-constexpr uint32_t lip = 0xff52504a;
-constexpr Rect bankWindow{652, 10, 110, 39};
+constexpr uint32_t lip = 0xff52504a, divider = 0xff4a2a28;
+// The layout sits 9 pixels from the top edge and 10 from the bottom. The name display and the bank keys span the logo
+// plate's height (y 9 to 167) and end where the controls end. Every gap is 5 pixels, as between the controls.
+constexpr Rect nameWindow{260, 9, 505, 26};
 
 Rect button(unsigned page)
 {
-    return {260 + int(page % 6) * 84, 57 + int(page / 6) * 36, 80, 32};
+    return {260 + int(page % 6) * 85, 40 + int(page / 6) * 44, 80, 39};
 }
 
 Rect control(unsigned i)
 {
-    return {14 + int(i) * 126, 179, 121, 93};
+    return {14 + int(i) * 126, 182, 121, 93};
 }
 
 const panelType::Glyph& letter(char c)
@@ -102,38 +104,43 @@ void chassis(Canvas& c)
         for (int x = 0; x < Screen::width; x += tileSize)
             c.indexed({x, y, tileSize, tileSize}, grain.data(), steel.data());
     c.outline({0, 0, Screen::width, Screen::height}, lip, 1);
-    c.indexed({12, 6, plate::width, plate::height}, plate::pixels, plate::palette);
-    c.fill({12, 154, plate::width, 10}, black);
-    c.text(44, 155, "8-VOICE POLYPHONIC SYNTHESIZER", 1, muted);
-    c.line(13, 171, 766, 171, black, 2);
-    c.line(13, 173, 766, 173, lip, 1);
+    c.indexed({12, 9, plate::width, plate::height}, plate::pixels, plate::palette);
+    c.fill({12, 157, plate::width, 10}, black);
+    c.text(44, 158, "8-VOICE POLYPHONIC SYNTHESIZER", 1, muted);
+    c.line(13, 174, 766, 174, black, 2);
+    c.line(13, 176, 766, 176, lip, 1);
     for (int x : {6, Screen::width - 7})
         for (int y : {6, Screen::height - 7})
             screw(c, x, y);
 }
 
-void programWindow(Canvas& c, int preset, const char* name)
+// The program slot and the bank number open the name display. Each small label sits on the baseline of its value.
+constexpr int readoutWidth = 153;
+
+void readouts(Canvas& c, int x, int preset, unsigned bank)
 {
-    c.fill({260, 10, 386, 39}, black);
-    c.fill({262, 12, 382, 35}, glass);
-    c.text(273, 16, "PROGRAM", 1, muted);
+    const int value = nameWindow.y + 6, label = value + 7;
     char slot[16] = "--";
     if (preset >= 0) std::snprintf(slot, sizeof slot, "A%02d", preset);
-    c.text(273, 31, slot, 1, led);
-    c.fill({326, 17, 1, 23}, 0xff4a2a28);
-    c.text(339, 22, name, 2, led);
-    c.fill({260, 48, 386, 1}, lip);
-}
-
-void bankNumber(Canvas& c, unsigned bank)
-{
-    c.fill(bankWindow, black);
-    c.fill({654, 12, 106, 35}, glass);
-    c.text(662, 25, "BANK", 1, muted);
     char number[4];
     std::snprintf(number, sizeof number, "%02u", bank + 1);
-    digits(c, 704, 16, number);
-    c.fill({652, 48, 110, 1}, lip);
+    c.text(x, label, "PROGRAM", 1, muted);
+    c.text(x + 47, value, slot, 2, led);
+    c.fill({x + 92, nameWindow.y + 5, 1, nameWindow.h - 10}, divider);
+    c.text(x + 102, label, "BANK", 1, muted);
+    c.text(x + 131, value, number, 2, led);
+}
+
+void nameDisplay(Canvas& c, int preset, const char* name, unsigned bank)
+{
+    const Rect r = nameWindow;
+    c.fill(r, black);
+    c.fill({r.x+2, r.y+2, r.w-4, r.h-4}, glass);
+    readouts(c, r.x + 12, preset, bank);
+    const int split = r.x + 12 + readoutWidth + 10;
+    c.fill({split, r.y + 5, 1, r.h - 10}, divider);
+    c.text(split + 11, r.y + (r.h - 14) / 2, name, 2, led);
+    c.fill({r.x, r.y+r.h-1, r.w, 1}, lip);
 }
 
 void bankButton(Canvas& c, unsigned bank, bool selected)
@@ -146,7 +153,7 @@ void bankButton(Canvas& c, unsigned bank, bool selected)
     // The lamp and the inverted keycap both identify the selected bank.
     c.fill({r.x+4, r.y+6, 3, r.h-14}, selected ? 0xffffae8d : 0xff161617);
     const char* name = pages[bank].name;
-    legend(c, r.x + (r.w + 4 - legendWidth(name)) / 2, r.y+8, name, ivory);
+    legend(c, r.x + (r.w + 4 - legendWidth(name)) / 2, r.y + 1 + (r.h - 3 - panelType::legendHeight) / 2, name, ivory);
 }
 
 void controlModule(Canvas& c, unsigned bank, unsigned i, uint32_t raw)
@@ -231,13 +238,11 @@ uint32_t Screen::render(const sixteen_screen_surface_t& surface, bool force, six
         chassis(c);
         damage = {0, 0, width, height};
     }
-    if (full || preset != lastPreset) {
-        programWindow(c, preset, presetName);
-        damage = damage.unite({260, 10, 386, 39});
+    if (full || preset != lastPreset || bankChanged) {
+        nameDisplay(c, preset, presetName, selected);
+        damage = damage.unite(nameWindow);
     }
     if (full || bankChanged) {
-        bankNumber(c, selected);
-        damage = damage.unite(bankWindow);
         for (unsigned b = 0; b < pages.size(); ++b) {
             if (!full && b != selected && b != lastPage) continue;
             bankButton(c, b, b == selected);
