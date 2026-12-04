@@ -158,7 +158,9 @@ static bool pl_init(const clap_plugin_t* p) {
 }
 static void pl_destroy(const clap_plugin_t* p) { Pro8Plugin* pl = P(p); pro8gui::destroy(pl->view); pl->view = nullptr; delete pl->core; delete pl; }
 static bool pl_activate(const clap_plugin_t* p, double sr, uint32_t, uint32_t) {
-    if (!std::isfinite(sr) || sr < 8000 || sr > 768000) return false;
+    // Any finite positive rate: the output stays finite and free of subnormals from 1.2 kHz to 1.2 MHz, the
+    // range the CLAP and VST3 validators test.
+    if (!std::isfinite(sr) || sr <= 0) return false;
     P(p)->core->set_sample_rate(sr);
     return true;
 }

@@ -48,7 +48,9 @@ Other changes:
   keeps its old tail.
 - The desktop plug-ins take upstream's panel fixes (fine Shift-drag, Delete disabled on empty slots), its
   lock-free panel and tempo updates, its macOS class isolation, its note-choke and reset handling, and its
-  safer preset and settings files. Like upstream 1.0.4, they refuse to activate below 8 kHz or above 768 kHz.
+  safer preset and settings files. Upstream 1.0.4 refuses to activate below 8 kHz or above 768 kHz. These
+  plug-ins accept any finite rate above 0 Hz, as 1.1.1 did, so they still pass the CLAP and VST3 validators'
+  sample-rate tests, which run from 1.2 kHz to 1.2 MHz, with finite output and no subnormals.
 - The desktop render test now covers the arpeggiator, poly-unison stealing, aftertouch, effect switching at
   three sample rates, silent tails, and an effects reset after the reverb has settled. The Windows build compares
   its output with upstream 1.0.4.
