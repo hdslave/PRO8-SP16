@@ -171,7 +171,7 @@ html, body { margin:0; height:100%; background:#000; overflow:hidden; font-famil
 </div></div>
 <script>
 const P = {};
-const send = m => { try { window.webkit.messageHandlers.p8.postMessage(m); } catch (e) { console.log(m); } };
+const send = m => { try { if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.p8) window.webkit.messageHandlers.p8.postMessage(m); else if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(m); else console.log(m); } catch (e) { console.log(m); } };
 const ARP_MODES = [['PATCH', -1], ['OFF', 0], ['UP', 1], ['DOWN', 2], ['UP/DN', 3], ['UP>DN', 4], ['RANDOM', 5], ['PLAYED', 6]];
 const RATES = ['HALF', 'QTR', '8th D', '8th', '8th S', '8th T', '16th', '16th S', '16th T', '32nd'];
 const RATE_IDX = { 'HALF': 0, 'QTR': 1, '8th D': 2, '8th': 3, '8th S': 4, '8th T': 5, '16th': 6, '16th S': 7, '16th T': 8, '32nd': 9 };
@@ -212,7 +212,7 @@ function fmt(k, v) {
 let scale = 1;
 function knobCtl(el, getv, setv, bip) {
   const kh = el.querySelector('.kh'); let y0, v0;
-  kh.addEventListener('mousedown', e => { y0 = e.clientY; v0 = getv(); const mv = ev => { const f = ev.shiftKey ? 40 : 300; setv(Math.max(0, Math.min(65535, Math.round(v0 + (y0 - ev.clientY) * 65535 / f / scale)))); }; const up = () => { removeEventListener('mousemove', mv); removeEventListener('mouseup', up); }; addEventListener('mousemove', mv); addEventListener('mouseup', up); });
+  kh.addEventListener('mousedown', e => { y0 = e.clientY; v0 = getv(); const mv = ev => { const f = ev.shiftKey ? 1500 : 300; setv(Math.max(0, Math.min(65535, Math.round(v0 + (y0 - ev.clientY) * 65535 / f / scale)))); }; const up = () => { removeEventListener('mousemove', mv); removeEventListener('mouseup', up); }; addEventListener('mousemove', mv); addEventListener('mouseup', up); });
   kh.addEventListener('wheel', e => { e.preventDefault(); setv(Math.max(0, Math.min(65535, getv() - Math.sign(e.deltaY) * (e.shiftKey ? 64 : 1024)))); });
   kh.addEventListener('dblclick', () => setv(bip ? 32768 : (getv() > 0 ? 0 : 65535)));
 }
@@ -341,14 +341,14 @@ function renderPresets() {
 window.setPresets = list => { PRESETS = {}; for (const [n, name] of list) (PRESETS[Math.floor(n / 100)] ||= []).push([n, name]); renderPresets(); };
 window.toast = m => { const t = document.getElementById('toast'); t.textContent = m; clearTimeout(t._h); t._h = setTimeout(() => t.textContent = '', 3000); };
 let armed = null;   // two-click confirmation for overwrite / delete (no blocking dialogs in the web view)
-function confirm2(key, msg, fn) { if (armed === key) { armed = null; fn(); return; } armed = key; toast(msg + ' - CLICK AGAIN'); setTimeout(() => { if (armed === key) armed = null; }, 3000); }
+function confirm2(key, msg, fn) { if (armed === key) { armed = null; clearTimeout(confirm2._t); fn(); return; } armed = key; toast(msg + ' - CLICK AGAIN'); clearTimeout(confirm2._t); confirm2._t = setTimeout(() => { if (armed === key) armed = null; }, 3000); }
 document.getElementById('psearch').oninput = renderPresets;
 document.getElementById('psv').onclick = () => {
   const n = selSlot, name = document.getElementById('pnm').value.trim() || 'NEW PATCH', has = (PRESETS[Math.floor(n / 100)] || []).some(x => x[0] === n);
   const go = () => { send({ t: 'save', n, name }); toast('SAVED ' + slotTxt(n)); };
   if (has && n !== curProg) confirm2('save' + n, 'OVERWRITE ' + slotTxt(n), go); else go();
 };
-document.getElementById('pdel').onclick = () => { const n = selSlot; confirm2('del' + n, 'DELETE ' + slotTxt(n), () => { send({ t: 'delete', n }); toast('DELETED ' + slotTxt(n)); }); };
+document.getElementById('pdel').onclick = () => { const n = selSlot; if (!(PRESETS[Math.floor(n / 100)] || []).some(x => x[0] === n)) return; confirm2('del' + n, 'DELETE ' + slotTxt(n), () => { send({ t: 'delete', n }); toast('DELETED ' + slotTxt(n)); }); };
 document.getElementById('pnew').onclick = () => { send({ t: 'new' }); document.getElementById('pnm').value = 'INIT'; };
 document.getElementById('pimp').onclick = () => send({ t: 'pimport' });
 document.getElementById('pexp').onclick = () => send({ t: 'pexport' });
@@ -431,7 +431,7 @@ addEventListener('resize', fit);
 build(); fit();
 { const h = document.getElementById('bnk').offsetHeight; document.querySelectorAll('.btn.arr').forEach(e => e.style.height = h + 'px'); }
 P.__vol = 43690; UI.__vol(43690);
-runSplash(); send({ t: 'ready' }); send({ t: 'presets' });
+runSplash(); send({ t: 'ready' });
 if (location.hash === '#fx') setTimeout(() => document.getElementById('fxb').click(), 300);
 if (location.hash === '#settings') setTimeout(() => document.getElementById('setb').click(), 300);
 if (location.hash === '#presets') setTimeout(() => document.getElementById('presets').click(), 300);

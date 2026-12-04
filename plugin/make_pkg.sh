@@ -13,6 +13,7 @@ for f in clap:CLAP:PRO8.clap vst3:VST3:PRO8.vst3 au:Components:PRO8.component; d
     mkdir -p $W/root_$id/Library/Audio/Plug-Ins/$dir
     ditto $OUT/$b $W/root_$id/Library/Audio/Plug-Ins/$dir/$b
     codesign --force --sign - --timestamp=none "$W/root_$id/Library/Audio/Plug-Ins/$dir/$b"
+    codesign --verify --deep --strict "$W/root_$id/Library/Audio/Plug-Ins/$dir/$b"
     pkgbuild --analyze --root $W/root_$id $W/comp_$id.plist >/dev/null
     plutil -replace 0.BundleIsRelocatable -bool NO $W/comp_$id.plist            # always install to /Library/Audio/Plug-Ins
     pkgbuild --root $W/root_$id --component-plist $W/comp_$id.plist --identifier com.mtzvfilm.pro8.$id --version "$receipt_version" \

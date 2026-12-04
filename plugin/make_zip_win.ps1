@@ -9,8 +9,16 @@ $build = Join-Path $here "build"
 $out = Join-Path $build "out"
 
 function Find-One($pattern) {
-    $hit = Get-ChildItem -Path $out -Recurse -Filter $pattern -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $hit) { $hit = Get-ChildItem -Path $build -Recurse -Filter $pattern -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch "\\_deps\\|\\CMakeFiles\\" } | Select-Object -First 1 }
+    $search = {
+        param($root)
+        $all = Get-ChildItem -Path $root -Recurse -Filter $pattern -ErrorAction SilentlyContinue |
+               Where-Object { $_.FullName -notmatch "\\_deps\\|\\CMakeFiles\\|\\zip\\" }
+        $rel = $all | Where-Object { $_.FullName -match "\\Release\\" } | Select-Object -First 1
+        if ($rel) { return $rel }
+        return ($all | Where-Object { $_.FullName -notmatch "\\Debug\\" } | Select-Object -First 1)
+    }
+    $hit = & $search $out
+    if (-not $hit) { $hit = & $search $build }
     if (-not $hit) { throw "not found: $pattern (build the Release configuration first)" }
     return $hit
 }
@@ -59,7 +67,15 @@ if (Test-Path $zip) { Remove-Item -Force $zip }
 # zip with forward slashes (Compress-Archive in Windows PowerShell 5 writes backslashes, which other unzip tools turn
 # into file names instead of folders): Windows 10+ tar (bsdtar), else .NET with explicit entry names
 $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
-if ($tar) { Push-Location (Split-Path -Parent $stage); & $tar.Source -a -c -f $zip (Split-Path -Leaf $stage); Pop-Location }
+if ($tar) {
+    Push-Location (Split-Path -Parent $stage)
+    try {
+        & $tar.Source -a -c -f $zip (Split-Path -Leaf $stage)
+        if ($LASTEXITCODE -ne 0) { throw "tar.exe failed with exit code $LASTEXITCODE" }
+    } finally {
+        Pop-Location
+    }
+}
 else {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $root = Split-Path -Parent $stage

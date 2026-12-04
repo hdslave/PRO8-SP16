@@ -87,11 +87,23 @@ static void set_name(std::vector<uint8_t>& p, const std::string& name) {   // 16
     for (unsigned char ch : name) { if ((ch & 0xC0) == 0x80) continue; c += ch >= 32 && ch < 127 ? (char)std::toupper(ch) : '?'; }
     int L = (int)c.size(); for (int i = 0; i < 16; ++i) p[150 + i] = i < L ? (uint8_t)c[i] : 0;
 }
-static std::string js_str(const std::string& s) {   // a quoted JS string literal (no backslashes, ' -> U+2019)
-    std::string q = "'";
-    for (char c : s) { if (c == '\\') continue; if (c == '\'') q += "\xE2\x80\x99"; else q += c; }
-    return q + "'";
+static constexpr size_t MaxFileBytes = 16 * 1024 * 1024;
+static constexpr size_t MaxStateBytes = 2 * 1024 * 1024;
+static double bounded(double v, double lo, double hi, double def) {
+    return std::isfinite(v) ? std::clamp(v, lo, hi) : def;
 }
+static std::string sanitize_filename(const std::string& s) {
+    std::string out;
+    for (unsigned char c : s) {
+        if (c < 32 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+            out += '_';
+        else
+            out += (char)c;
+    }
+    while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+    return out.empty() ? std::string("patch") : out;
+}
+static std::string js_str(const std::string& s) { return json_quote(s); }
 
 // ---------------------------------------------------------------- FX block in .syx: F0 7D 'P' '8' 'F' 'X' 01 lo hi <enc78 20 x 16-bit> F7
 // 0x7D is the non-commercial manufacturer ID: the PRO-800 ignores it, the file still loads on the unit
@@ -125,8 +137,13 @@ static std::vector<std::vector<uint8_t>> parse_syx(const std::vector<uint8_t>& d
     for (size_t i = 0; i < N; ++i) if (raw[i] == 0xF0) { size_t j = i; while (j < N && raw[j] != 0xF7) ++j;
         FxVals fv; if (fxs && j < N && !out.empty() && fx_parse(raw + i, j - i + 1, fv)) { (*fxs)[out.size() - 1] = fv; i = j; continue; }
         if (j < N && j - i > 160 && std::equal(HDR, HDR + 8, raw + i) && raw[i + 8] == 0x78 && !(raw[i + 9] == 0x7E && raw[i + 10] == 0x03)) {
-            if (nums) nums->push_back(raw[i + 9] | (raw[i + 10] << 7));
-            out.push_back(normalize_patch(dec87(raw + i + 11, j - i - 11))); if (fxs) fxs->push_back(fx_default()); }
+            auto dec = dec87(raw + i + 11, j - i - 11);
+            if (dec.size() >= 150) {
+                if (nums) nums->push_back(raw[i + 9] | (raw[i + 10] << 7));
+                out.push_back(normalize_patch(std::move(dec)));
+                if (fxs) fxs->push_back(fx_default());
+            }
+        }
         i = j; }
     return out;
 }
@@ -143,14 +160,32 @@ static fs::path upath(const std::string& s) { return fs::u8path(s); }
 static bool file_exists(const std::string& p) { std::error_code ec; return fs::is_regular_file(upath(p), ec); }
 static std::vector<uint8_t> read_file(const std::string& p) {
     std::ifstream f(upath(p), std::ios::binary); if (!f) return {};
-    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::vector<uint8_t> out;
+    char buf[4096];
+    while (f.read(buf, sizeof buf) || f.gcount()) {
+        const size_t n = (size_t)f.gcount();
+        if (n > MaxFileBytes - out.size()) return {};
+        out.insert(out.end(), (const uint8_t*)buf, (const uint8_t*)buf + n);
+    }
+    return f.eof() && !f.bad() ? out : std::vector<uint8_t>{};
 }
-static bool write_file(const std::string& p, const std::vector<uint8_t>& d) {   // atomic: temp file + rename
-    fs::path dst = upath(p), tmp = dst; tmp += ".tmp";
-    { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); if (!f) return false; f.write((const char*)d.data(), (std::streamsize)d.size()); if (!f) return false; }
-    std::error_code ec; fs::rename(tmp, dst, ec);
-    if (ec) { fs::remove(dst, ec); ec.clear(); fs::rename(tmp, dst, ec); }
-    return !ec;
+static bool write_file(const std::string& p, const std::vector<uint8_t>& d) {   // atomic: unique temp file + rename
+    static std::atomic<uint64_t> tmpSeq{0};
+    fs::path dst = upath(p);
+    fs::path tmp = upath(dst.u8string() + ".tmp." + std::to_string(++tmpSeq) + "." + std::to_string((uintptr_t)&d));
+    bool ok = false;
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (f) {
+            f.write((const char*)d.data(), (std::streamsize)d.size());
+            f.flush();
+            ok = f.good();
+        }
+    }
+    std::error_code ec;
+    if (ok) fs::rename(tmp, dst, ec);
+    if (!ok || ec) { std::error_code rmEc; fs::remove(tmp, rmEc); return false; }
+    return true;
 }
 static void remove_file(const std::string& p) { std::error_code ec; fs::remove(upath(p), ec); }
 static std::string lower_ext(const std::string& p) {
@@ -158,6 +193,7 @@ static std::string lower_ext(const std::string& p) {
     for (auto& c : e) c = (char)std::tolower((unsigned char)c); return e;
 }
 static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+static int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static std::string fmt(const char* f, ...) {
     char b[512]; va_list ap; va_start(ap, f); std::vsnprintf(b, sizeof b, f, ap); va_end(ap); return b;
 }
@@ -201,7 +237,7 @@ static std::vector<std::tuple<int, std::vector<uint8_t>, FxVals>> read_fx_file(c
     const size_t PL = 173 + 2 * p800fx::FX_N;
     auto prog = [&](const uint8_t* x) { std::vector<uint8_t> p(x, x + 173); FxVals f; for (int k = 0; k < p800fx::FX_N; ++k) f[k] = x[173 + 2 * k] | (x[174 + 2 * k] << 8); return std::make_pair(p, f); };
     if (!memcmp(c, "P8PS", 4) && cs >= 5 + PL) { auto [p, f] = prog(c + 5); out.push_back({-1, p, f}); }
-    if (!memcmp(c, "P8BK", 4)) { int cnt = c[5]; for (int k = 0; k < cnt && 6 + k * (PL + 1) + PL + 1 <= cs; ++k) { const uint8_t* x = c + 6 + k * (PL + 1); auto [p, f] = prog(x + 1); out.push_back({x[0], p, f}); } }
+    if (!memcmp(c, "P8BK", 4) && cs >= 6) { int cnt = c[5]; for (int k = 0; k < cnt && 6 + k * (PL + 1) + PL + 1 <= cs; ++k) { const uint8_t* x = c + 6 + k * (PL + 1); auto [p, f] = prog(x + 1); out.push_back({x[0], p, f}); } }
     return out;
 }
 static int import_bank(const std::vector<uint8_t>& data, int b) {
@@ -227,19 +263,38 @@ static void save_pref(const char* k, double v) { platform::pref_set(k, v); }
 
 // ---------------------------------------------------------------- instance
 Core::Core(bool plug) : plugin(plug), eng(48000), fx(48000) {
+    mono.reserve(4096);
     patch.assign(PRO8_BASIC_PATCH, PRO8_BASIC_PATCH + 173); fxcur = fx_default();
     eng.set_calibrated_output(true);
     double v;   // new instances start from the last settings used
-    if (pref("vintage", v)) st.vint = v;
-    if (pref("spread", v)) st.spread = v;
-    if (pref("tune", v)) st.tune = v;
-    if (pref("voices", v)) st.voices = (int)v;
-    if (pref("univoices", v)) st.uni = (int)v;
+    if (pref("vintage", v)) st.vint = bounded(v, 0.0, 1.0, 0.5);
+    if (pref("spread", v)) st.spread = bounded(v, 0.0, 10.0, 1.5);
+    if (pref("tune", v)) st.tune = bounded(v, 415.0, 465.0, 440.0);
+    if (pref("voices", v)) st.voices = (int)bounded(v, 1.0, (double)p800::NV, 8.0);
+    if (pref("univoices", v)) st.uni = (int)bounded(v, 1.0, (double)p800::NV_HW, 8.0);
     st.polyuni = pref("polyuni", v) && v != 0; st.mono = pref("mono", v) && v != 0;
-    daw_sync = plugin ? (pref("hostsync", v) ? v != 0 : true) : (pref("dawsync", v) && v != 0);
+    daw_sync.store(plugin ? (pref("hostsync", v) ? v != 0 : true) : (pref("dawsync", v) && v != 0), std::memory_order_relaxed);
     apply_settings(); apply_engine(); apply_fx();
-    std::lock_guard<std::mutex> l(libm); if (bankfile.count(0)) { patch = bankfile[0]; prog = 0; if (bankfx.count(0)) fxcur = bankfx[0]; }
+    {
+        std::lock_guard<std::mutex> l(libm);
+        if (bankfile.count(0)) { patch = bankfile[0]; patch.resize(173, 0); prog = 0; if (bankfx.count(0)) fxcur = bankfx[0]; }
+    }
     apply_engine(); apply_fx();
+}
+Core::~Core() {
+    if (alive) alive->store(false, std::memory_order_release);
+}
+void Core::set_js(std::function<void(const std::string&)> fn) {
+    std::lock_guard<std::mutex> l(js_m);
+    js = std::move(fn);
+}
+void Core::eval_js(const std::string& code) {
+    std::function<void(const std::string&)> cb;
+    { std::lock_guard<std::mutex> l(js_m); cb = js; }
+    if (cb) cb(code);
+}
+void Core::handle_json(const std::string& msg) {
+    if (msg.size() <= 2 * MaxStateBytes) handle(Json::parse(msg));
 }
 void Core::apply_engine(bool knob) { p800::Patch p; p.parse(patch.data(), patch.size()); std::lock_guard<std::mutex> l(m); eng.set_patch(p, knob); }
 void Core::apply_fx() { std::lock_guard<std::mutex> l(m); for (int k = 0; k < p800fx::FX_N; ++k) fx.set(k, fxcur[k]); }
@@ -248,23 +303,44 @@ void Core::apply_settings() {
     // above 0.5 the traits grow by up to 50 % plus random per-note detune / cutoff scatter / stronger drift.
     // OSC SPREAD 0..10: up to 4 = x the measured spread, above 4 it grows faster (10 -> ~21x).
     double e = std::max(0.0, 2 * st.vint - 1), sp = st.spread <= 4 ? st.spread : 4.0 * std::pow(st.spread / 4.0, 1.8);
+    const double curBpm = bpm.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> l(m);
     eng.set_character(std::min(1.0, 2 * st.vint) + 0.5 * e, e, sp); eng.set_master_tune(1200.0 * std::log2(st.tune / 440.0));
     eng.set_voices(st.voices); eng.set_unison_voices(st.uni); eng.set_poly_unison(st.polyuni); eng.set_mono(st.mono);
-    eng.set_arp(arp.mode, arp.oct, arp.div); eng.set_lfo_sync(arp.lfos != 0, arp.lfod); eng.set_tempo(bpm); fx.set_tempo(bpm);
+    eng.set_arp(arp.mode, arp.oct, arp.div); eng.set_lfo_sync(arp.lfos != 0, arp.lfod); eng.set_tempo(curBpm); fx.set_tempo(curBpm);
 }
-void Core::set_sample_rate(double sr) { std::lock_guard<std::mutex> l(m); eng.set_sample_rate(sr); fx.set_sample_rate(sr); }
-void Core::render(float* L, float* R, int n) {
+void Core::set_sample_rate(double sr) {
     std::lock_guard<std::mutex> l(m);
-    if (fx.bypassed()) {
+    if (mono.capacity() < 4096) mono.reserve(4096);
+    eng.set_sample_rate(sr); fx.set_sample_rate(sr);
+}
+void Core::reset() { std::lock_guard<std::mutex> l(m); eng.reset(); fx.reset(); }
+void Core::all_notes_off() { std::lock_guard<std::mutex> l(m); eng.all_notes_off(); }
+void Core::render(float* L, float* R, int n) {
+    if (n <= 0) return;
+    std::lock_guard<std::mutex> l(m);
+    if (fx.bypassed()) {   // all effects off and faded out: the effects would copy the engine output to both sides
         eng.render(L, n);
-        for (int i = 0; i < n; ++i)
-            L[i] = R[i] = std::clamp(static_cast<float>(L[i] * gain), -1.0f, 1.0f);
+        const double g = gain.load(std::memory_order_relaxed);
+        bool invalid = false;
+        for (int i = 0; i < n; ++i) {
+            const float v = (float)(L[i] * g);
+            if (std::isfinite(v)) L[i] = R[i] = std::clamp(v, -1.0f, 1.0f);
+            else { L[i] = R[i] = 0.0f; invalid = true; }
+        }
+        if (invalid) { eng.reset(); fx.reset(); }
         return;
     }
     if ((int)mono.size() < n) mono.resize(n);
     eng.render(mono.data(), n); fx.process(mono.data(), L, R, n);
-    for (int i = 0; i < n; ++i) { L[i] = std::clamp((float)(L[i] * gain), -1.0f, 1.0f); R[i] = std::clamp((float)(R[i] * gain), -1.0f, 1.0f); }
+    const double g = gain.load(std::memory_order_relaxed);
+    bool invalid = false;
+    for (int i = 0; i < n; ++i) {
+        const float lv = (float)(L[i] * g), rv = (float)(R[i] * g);
+        if (std::isfinite(lv) && std::isfinite(rv)) { L[i] = std::clamp(lv, -1.0f, 1.0f); R[i] = std::clamp(rv, -1.0f, 1.0f); }
+        else { L[i] = R[i] = 0.0f; invalid = true; }
+    }
+    if (invalid) { eng.reset(); fx.reset(); }
 }
 void Core::note(int n, int v, bool on) { std::lock_guard<std::mutex> l(m); if (on) eng.note_on(n, v); else eng.note_off(n); }
 bool Core::is_panel_cc(int cc) {
@@ -274,144 +350,266 @@ bool Core::is_panel_cc(int cc) {
     return false;
 }
 bool Core::panel_cc(int cc, int val) {   // CCs of the PRO-800 MIDI map move the patch like its panel
-    bool hit = false;
-    for (auto& [k, f] : FIELDS) if (f.cc == cc) { int v = (int)std::lround(val * 65535.0 / 127.0); patch[f.off] = v & 255; patch[f.off + 1] = v >> 8; hit = true; }
-    for (auto& [k, sc] : STEP_CC) if (sc.first == cc) { patch[FIELDS.at(k).off] = (uint8_t)std::min(sc.second - 1, val * sc.second / 128); hit = true; }
-    if (cc == 74 || cc == 75 || cc == 76) { int bit = cc == 74 ? 1 : cc == 75 ? 2 : 4; uint8_t& t = patch[FIELDS.at("lfo_target").off]; t = val >= 64 ? (t | bit) : (t & ~bit); hit = true; }
-    if (!hit) return false;
-    apply_engine(true);
-    static double last = 0; double now = now_s(); if (now - last > 0.03) { last = now; push_patch(); }   // ~30 ms UI refresh
+    bool hit = false, shouldPush = false;
+    {
+        std::lock_guard<std::mutex> cl(control_m);
+        for (auto& [k, f] : FIELDS) if (f.cc == cc) { int v = (int)std::lround(val * 65535.0 / 127.0); patch[f.off] = v & 255; patch[f.off + 1] = v >> 8; hit = true; }
+        for (auto& [k, sc] : STEP_CC) if (sc.first == cc) {
+            const uint8_t sv = (uint8_t)std::min(sc.second - 1, val * sc.second / 128);
+            patch[FIELDS.at(k).off] = sv;
+            if (k == "unison" && sv) {
+                bool allff = true; for (int i = 87; i < 94; ++i) allff &= patch[i] == 0xFF;
+                if (allff) for (int i = 87; i < 94; ++i) patch[i] = 0;
+            }
+            hit = true;
+        }
+        if (cc == 74 || cc == 75 || cc == 76) { int bit = cc == 74 ? 1 : cc == 75 ? 2 : 4; uint8_t& t = patch[FIELDS.at("lfo_target").off]; t = val >= 64 ? (t | bit) : (t & ~bit); hit = true; }
+        if (!hit) return false;
+        apply_engine(true);
+        double now = now_s();
+        if (now - last_cc_ui > 0.03) {
+            last_cc_ui = now;
+            cc_ui_ms.store(now_ms(), std::memory_order_relaxed);
+            cc_ui_dirty.store(false, std::memory_order_relaxed);
+            shouldPush = true;
+        } else {
+            cc_ui_dirty.store(true, std::memory_order_release);
+        }
+    }
+    if (shouldPush) push_patch();   // ~30 ms UI refresh, outside locks
     return true;
+}
+bool Core::poll_cc_ui() {
+    if (!cc_ui_dirty.load(std::memory_order_relaxed)) return false;
+    return now_ms() - cc_ui_ms.load(std::memory_order_relaxed) >= 35;
+}
+void Core::flush_cc_ui() {
+    if (cc_ui_dirty.exchange(false, std::memory_order_acq_rel)) {
+        { std::lock_guard<std::mutex> cl(control_m); last_cc_ui = now_s(); }
+        cc_ui_ms.store(now_ms(), std::memory_order_relaxed);
+        push_patch();
+    }
 }
 void Core::midi(uint8_t st_, uint8_t d1, uint8_t d2) {
     uint8_t s = st_ & 0xF0;
+    d1 &= 0x7F; d2 &= 0x7F;
     if (s == 0x90 || s == 0x80) { note(d1, d2, s == 0x90 && d2 > 0); return; }
     if (s == 0xB0 && panel_cc(d1, d2)) return;
     std::lock_guard<std::mutex> l(m); eng.midi(s, d1, d2);
 }
-void Core::midi_start() { if (!daw_sync) return; clk_n = 0; clk_last = 0; std::lock_guard<std::mutex> l(m); eng.transport_start(); }
+void Core::midi_start() {
+    if (!daw_sync.load(std::memory_order_relaxed)) return;
+    { std::lock_guard<std::mutex> cl(control_m); clk_n = 0; clk_last = 0; }
+    std::lock_guard<std::mutex> l(m); eng.transport_start();
+}
 void Core::midi_clock(double ts) {   // tempo = mean tick interval over 2 beats; a step (3 ticks > 4 % off) restarts the window
-    double t = ts > 0 ? ts : now_s();
-    if (clk_n == 0) { clk_wn = 0; clk_wi = 0; clk_jump = 0; }
-    if (clk_last > 0) {
-        double d = t - clk_last;
-        if (d > 0.25) clk_n = 0;
-        else if (d > 0) {
-            if (clk_wn >= 12 && std::fabs(d - clk_avg) > 0.04 * clk_avg) { if (++clk_jump >= 3) { clk_wn = 0; clk_wi = 0; clk_jump = 0; } } else clk_jump = 0;
-            clk_win[clk_wi] = d; clk_wi = (clk_wi + 1) % 48; clk_wn = std::min(clk_wn + 1, 48); ++clk_n;
-            double sum = 0; for (int k = 0; k < clk_wn; ++k) sum += clk_win[k]; clk_avg = sum / clk_wn;
-            if (clk_wn >= 12 && clk_jump == 0 && daw_sync) {
-                double b = 60.0 / (24.0 * clk_avg);
-                if (std::fabs(b - bpm) > 0.02) { bpm = b; std::lock_guard<std::mutex> l(m); eng.set_tempo(b); fx.set_tempo(b); }
-                if (std::fabs(b - clk_shown) > 0.6) { clk_shown = std::round(b); if (js) js(fmt("setBpm(%.0f, 1)", clk_shown)); }
+    double shownBpm = -1;
+    {
+        std::lock_guard<std::mutex> cl(control_m);
+        double t = ts > 0 ? ts : now_s();
+        if (clk_n == 0) { clk_wn = 0; clk_wi = 0; clk_jump = 0; }
+        if (clk_last > 0) {
+            double d = t - clk_last;
+            if (d > 0.25) clk_n = 0;
+            else if (d > 0) {
+                if (clk_wn >= 12 && std::fabs(d - clk_avg) > 0.04 * clk_avg) { if (++clk_jump >= 3) { clk_wn = 0; clk_wi = 0; clk_jump = 0; } } else clk_jump = 0;
+                clk_win[clk_wi] = d; clk_wi = (clk_wi + 1) % 48; clk_wn = std::min(clk_wn + 1, 48); ++clk_n;
+                double sum = 0; for (int k = 0; k < clk_wn; ++k) sum += clk_win[k]; clk_avg = sum / clk_wn;
+                if (clk_wn >= 12 && clk_jump == 0 && daw_sync.load(std::memory_order_relaxed)) {
+                    double b = std::clamp(60.0 / (24.0 * clk_avg), 20.0, 300.0);
+                    if (std::fabs(b - bpm.load(std::memory_order_relaxed)) > 0.02) {
+                        bpm.store(b, std::memory_order_relaxed);
+                        std::lock_guard<std::mutex> l(m); eng.set_tempo(b); fx.set_tempo(b);
+                    }
+                    if (std::fabs(b - clk_shown.load(std::memory_order_relaxed)) > 0.6) {
+                        shownBpm = std::round(b);
+                        clk_shown.store(shownBpm, std::memory_order_relaxed);
+                    }
+                }
             }
         }
+        clk_last = t;
     }
-    clk_last = t;
+    if (shownBpm > 0) eval_js(fmt("setBpm(%.0f, 1)", shownBpm));
 }
-void Core::set_host_tempo(double b, bool started) {   // plugin: called from the audio thread with the host transport
-    if (!daw_sync) return;   // SYNC TO DAW off: the panel's own BPM
+bool Core::set_host_tempo(double b, bool started) {   // plugin: called from the audio thread with the host transport (no allocations / JS calls)
+    if (!daw_sync.load(std::memory_order_relaxed)) return false;   // SYNC TO DAW off: the panel's own BPM
+    bool uiDirty = false;
     std::lock_guard<std::mutex> l(m);
-    if (b > 0 && std::fabs(b - bpm) > 0.001) { bpm = b; eng.set_tempo(b); fx.set_tempo(b);
-        if (std::fabs(b - clk_shown) > 0.6 && js) { clk_shown = std::round(b); js(fmt("setBpm(%.0f, 1)", clk_shown)); } }
+    if (std::isfinite(b) && b > 0) {
+        b = std::clamp(b, 20.0, 300.0);
+        if (std::fabs(b - bpm.load(std::memory_order_relaxed)) > 0.001) {
+            bpm.store(b, std::memory_order_relaxed);
+            eng.set_tempo(b); fx.set_tempo(b);
+        }
+        const double prevShown = clk_shown.load(std::memory_order_relaxed);
+        if (prevShown < 0 || std::fabs(b - prevShown) > 0.6) {
+            clk_shown.store(std::round(b), std::memory_order_relaxed);
+            uiDirty = true;
+        }
+    }
     if (started) eng.transport_start();
+    return uiDirty;
 }
-void Core::load_prog(int n) {
-    std::lock_guard<std::mutex> l(libm);
-    auto it = bankfile.find(n); if (it == bankfile.end()) return;
-    patch = it->second; patch.resize(173, 0); prog = n;
-    auto f = bankfx.find(n); fxcur = f != bankfx.end() ? f->second : fx_default();
-    apply_engine(); apply_fx(); push_patch(); push_fx();
+void Core::push_host_bpm() {
+    if (!daw_sync.load(std::memory_order_relaxed)) return;
+    const double shown = clk_shown.load(std::memory_order_relaxed);
+    if (shown > 0) eval_js(fmt("setBpm(%.0f, 1)", shown));
+}
+bool Core::load_prog(int n) {
+    std::vector<uint8_t> loadedPatch;
+    FxVals loadedFx;
+    {
+        std::lock_guard<std::mutex> l(libm);
+        auto it = bankfile.find(n); if (it == bankfile.end()) return false;
+        loadedPatch = it->second; loadedPatch.resize(173, 0);
+        auto f = bankfx.find(n); loadedFx = f != bankfx.end() ? f->second : fx_default();
+    }
+    {
+        std::lock_guard<std::mutex> cl(control_m);
+        patch = std::move(loadedPatch); prog = n; fxcur = loadedFx;
+        apply_engine(); apply_fx();
+    }
+    push_patch(); push_fx();
+    return true;
 }
 void Core::push_patch() {
-    if (!js) return;
+    cc_ui_dirty.store(false, std::memory_order_relaxed);
     std::string s = "setPatch({";
-    for (auto& [k, f] : FIELDS) s += fmt("%s:%d,", k.c_str(), f.cont ? (patch[f.off] | (patch[f.off + 1] << 8)) : patch[f.off]);
-    s += "}, " + js_str(patch_name(patch)) + fmt(", %d)", prog); js(s);
+    {
+        std::lock_guard<std::mutex> cl(control_m);
+        for (auto& [k, f] : FIELDS) s += fmt("%s:%d,", k.c_str(), f.cont ? (patch[f.off] | (patch[f.off + 1] << 8)) : patch[f.off]);
+        s += "}, " + js_str(patch_name(patch)) + fmt(", %d)", prog);
+    }
+    eval_js(s);
 }
 void Core::push_fx() {
-    if (!js) return;
     std::string q = "setFx({";
-    for (int k = 0; k < p800fx::FX_N; ++k) q += fmt("%s:%d,", p800fx::FX_KEYS[k], fxcur[k]);
-    q += "})"; js(q);
+    {
+        std::lock_guard<std::mutex> cl(control_m);
+        for (int k = 0; k < p800fx::FX_N; ++k) q += fmt("%s:%d,", p800fx::FX_KEYS[k], fxcur[k]);
+    }
+    q += "})"; eval_js(q);
 }
 void Core::push_settings() {
-    if (!js) return;
-    js(fmt("setSettings({vint:%d, spread:%d, poly:%d, uni:%d, polyuni:%d, tune:%d, mono:%d, dawsync:%d})",
-        (int)std::lround(100 * st.vint), (int)std::lround(100 * st.spread), st.voices, st.uni, (int)st.polyuni, (int)std::lround(10 * st.tune), (int)st.mono, (int)daw_sync));
-    js(fmt("setArp({mode:%d, oct:%d, div:%d, lfos:%d, lfod:%d, bpm:%d})", arp.mode, arp.oct, arp.div, arp.lfos, arp.lfod, (int)std::lround(ui_bpm)));
-    if (daw_sync) js(plugin ? fmt("setBpm(%.0f, 1)", bpm) : std::string("setBpm(null, 1)")); else js(fmt("setBpm(%.0f, 0)", ui_bpm));
-    // output volume slider (inverse of the __vol law in handle(); 43690 = 0 dB)
-    int vol = (int)std::lround(std::clamp((20.0 * std::log10(std::max(gain, 1e-6)) + 24.0) / 36.0, 0.0, 1.0) * 65535.0);
-    js(fmt("set('__vol', %d, true)", vol));
+    std::string s1, s2, s3, s4;
+    {
+        std::lock_guard<std::mutex> cl(control_m);
+        const bool ds = daw_sync.load(std::memory_order_relaxed);
+        const double curBpm = bpm.load(std::memory_order_relaxed);
+        const double curGain = gain.load(std::memory_order_relaxed);
+        s1 = fmt("setSettings({vint:%d, spread:%d, poly:%d, uni:%d, polyuni:%d, tune:%d, mono:%d, dawsync:%d})",
+            (int)std::lround(100 * st.vint), (int)std::lround(100 * st.spread), st.voices, st.uni, (int)st.polyuni, (int)std::lround(10 * st.tune), (int)st.mono, (int)ds);
+        s2 = fmt("setArp({mode:%d, oct:%d, div:%d, lfos:%d, lfod:%d, bpm:%d})", arp.mode, arp.oct, arp.div, arp.lfos, arp.lfod, (int)std::lround(ui_bpm));
+        s3 = ds ? (plugin ? fmt("setBpm(%.0f, 1)", curBpm) : std::string("setBpm(null, 1)")) : fmt("setBpm(%.0f, 0)", ui_bpm);
+        int vol = (int)std::lround(std::clamp((20.0 * std::log10(std::max(curGain, 1e-6)) + 24.0) / 36.0, 0.0, 1.0) * 65535.0);
+        s4 = fmt("set('__vol', %d, true)", vol);
+    }
+    eval_js(s1); eval_js(s2); eval_js(s3); eval_js(s4);
 }
 void Core::send_list() {
-    if (!js) return;
     std::string s = "setPresets([";
     { std::lock_guard<std::mutex> l(libm); for (auto& [n, d] : bankfile) s += fmt("[%d,", n) + js_str(patch_name(d)) + "],"; }
-    s += "])"; js(s);
+    s += "])"; eval_js(s);
 }
 void Core::ui_ready() {
-    if (plugin && js) js("setHost('plugin')");
+    if (plugin) eval_js("setHost('plugin')");
     send_list(); push_settings(); push_patch(); push_fx();
 }
 void Core::handle(const Json& msg) {
     const std::string& t = msg["t"].str();
     if (t == "param") {
         const std::string& k = msg["k"].str(); int v = msg["v"].i();
-        if (k == "__vol") { gain = std::pow(10.0, (v / 65535.0 * 36.0 - 24.0) / 20.0); return; }   // 43690 = 0 dB
+        if (k == "__vol") {
+            v = std::clamp(v, 0, 65535);
+            gain.store(std::pow(10.0, (v / 65535.0 * 36.0 - 24.0) / 20.0), std::memory_order_relaxed);
+            return;   // 43690 = 0 dB
+        }
+        std::lock_guard<std::mutex> cl(control_m);
         if (k == "__mono") { st.mono = v != 0; save_pref("mono", st.mono); apply_settings(); return; }
         if (k == "__polyuni") { st.polyuni = v != 0; save_pref("polyuni", st.polyuni); apply_settings(); return; }
         auto it = FIELDS.find(k); if (it == FIELDS.end()) return; const Field& f = it->second;
-        if (f.cont) { patch[f.off] = v & 255; patch[f.off + 1] = v >> 8; } else patch[f.off] = (uint8_t)v;
+        if (f.cont) { v = std::clamp(v, 0, 65535); patch[f.off] = v & 255; patch[f.off + 1] = v >> 8; }
+        else patch[f.off] = (uint8_t)std::clamp(v, 0, 255);
         if (k == "unison" && v) { bool allff = true; for (int i = 87; i < 94; ++i) allff &= patch[i] == 0xFF; if (allff) for (int i = 87; i < 94; ++i) patch[i] = 0; }
         apply_engine(true);
     } else if (t == "note") {
-        note(msg["n"].i(), msg["v"].i(), msg["on"].i() != 0);
+        note(std::clamp(msg["n"].i(), 0, 127), std::clamp(msg["v"].i(), 0, 127), msg["on"].i() != 0);
     } else if (t == "prog") {   // arrows: filled slots only; +-100 = next / previous bank with presets
-        int target = prog, dd = msg["d"].i();
+        int target, dd = msg["d"].i();
+        { std::lock_guard<std::mutex> cl(control_m); target = prog; }
+        bool found = false;
         { std::lock_guard<std::mutex> l(libm);
           if (!bankfile.empty()) {
             if (std::abs(dd) >= 100) {
                 for (int k = 1; k <= 26; ++k) { int b = ((target / 100 + (dd > 0 ? k : -k)) % 26 + 26) % 26;
-                    auto it = bankfile.lower_bound(b * 100); if (it != bankfile.end() && it->first < b * 100 + 100) { target = it->first; break; } }
+                    auto it = bankfile.lower_bound(b * 100); if (it != bankfile.end() && it->first < b * 100 + 100) { target = it->first; found = true; break; } }
             } else { auto it = bankfile.find(target); if (it == bankfile.end()) it = bankfile.lower_bound(target); if (it == bankfile.end()) it = bankfile.begin();
                 else if (dd > 0) { ++it; if (it == bankfile.end()) it = bankfile.begin(); } else { if (it == bankfile.begin()) it = bankfile.end(); --it; }
-                target = it->first; } } }
-        if (js) js(fmt("setProg(%d)", target)); load_prog(target);
+                target = it->first; found = true; } } }
+        if (found && load_prog(target)) eval_js(fmt("setProg(%d)", target));
     } else if (t == "progset") {
-        int n = msg["n"].i(); if (js) js(fmt("setProg(%d)", n)); load_prog(n);
+        int n = msg["n"].i();
+        if (n >= 0 && n < 2600 && load_prog(n)) eval_js(fmt("setProg(%d)", n));
     } else if (t == "presets") {
         send_list();
     } else if (t == "init" || t == "new") {
-        patch.assign(PRO8_BASIC_PATCH, PRO8_BASIC_PATCH + 173); if (t == "new") { set_name(patch, "INIT"); fxcur = fx_default(); apply_fx(); push_fx(); }
-        apply_engine(); push_patch();
+        bool resetFx = (t == "new");
+        {
+            std::lock_guard<std::mutex> cl(control_m);
+            patch.assign(PRO8_BASIC_PATCH, PRO8_BASIC_PATCH + 173);
+            if (resetFx) { set_name(patch, "INIT"); fxcur = fx_default(); apply_fx(); }
+            apply_engine();
+        }
+        if (resetFx) push_fx();
+        push_patch();
     } else if (t == "save") {
         int n = msg["n"].i(); if (n < 0 || n >= 2600) return;
-        set_name(patch, msg["name"].str()); prog = n;
-        { std::lock_guard<std::mutex> l(libm); bankfile[n] = patch; bankfx[n] = fxcur; save_bank(n / 100); }
+        std::vector<uint8_t> savedPatch; FxVals savedFx;
+        {
+            std::lock_guard<std::mutex> cl(control_m);
+            set_name(patch, msg["name"].str()); prog = n;
+            savedPatch = patch; savedFx = fxcur;
+        }
+        { std::lock_guard<std::mutex> l(libm); bankfile[n] = savedPatch; bankfx[n] = savedFx; save_bank(n / 100); }
         send_list(); push_patch();
     } else if (t == "delete") {
-        int n = msg["n"].i(); { std::lock_guard<std::mutex> l(libm); bankfile.erase(n); bankfx.erase(n); save_bank(n / 100); } send_list();
+        int n = msg["n"].i(); if (n < 0 || n >= 2600) return;
+        { std::lock_guard<std::mutex> l(libm); bankfile.erase(n); bankfx.erase(n); save_bank(n / 100); }
+        send_list();
     } else if (t == "pimport") {   // .syx (first patch + its FX block) or .fxp into the edit buffer
-        std::string f = platform::pick_open({"syx", "fxp"}); if (f.empty()) return; auto d = read_file(f);
+        const auto coreAlive = alive;
+        std::string f = platform::pick_open({"syx", "fxp"});
+        if (!coreAlive->load(std::memory_order_acquire) || f.empty()) return;
+        auto d = read_file(f);
+        std::vector<uint8_t> importedPatch; FxVals importedFx;
         if (lower_ext(f) == "fxp") {
-            auto r = read_fx_file(d); if (r.empty()) { if (js) js("toast('NOT A PRO8 PRESET')"); return; }
-            patch = normalize_patch(std::get<1>(r[0])); fxcur = std::get<2>(r[0]);
+            auto r = read_fx_file(d); if (r.empty()) { eval_js("toast('NOT A PRO8 PRESET')"); return; }
+            importedPatch = normalize_patch(std::get<1>(r[0])); importedFx = std::get<2>(r[0]);
         } else {
-            std::vector<FxVals> fxs; auto ps = parse_syx(d, nullptr, &fxs); if (ps.empty()) { if (js) js("toast('NO PATCH IN FILE')"); return; }
-            patch = ps[0]; fxcur = fxs[0];
+            std::vector<FxVals> fxs; auto ps = parse_syx(d, nullptr, &fxs); if (ps.empty()) { eval_js("toast('NO PATCH IN FILE')"); return; }
+            importedPatch = ps[0]; importedFx = fxs[0];
         }
-        patch.resize(173, 0); apply_engine(); apply_fx(); push_patch(); push_fx();
+        importedPatch.resize(173, 0);
+        { std::lock_guard<std::mutex> cl(control_m); patch = std::move(importedPatch); fxcur = importedFx; apply_engine(); apply_fx(); }
+        push_patch(); push_fx();
     } else if (t == "pexport") {
-        std::string nm = patch_name(patch);
-        std::string f = platform::pick_save((nm.empty() ? std::string("patch") : nm) + ".syx", {"syx", "fxp"}); if (f.empty()) return;
-        if (lower_ext(f) == "fxp") { write_file(f, make_fxp(patch, fxcur)); return; }
-        int n = prog >= 0 && prog < 400 ? prog : 0; auto out = patch_msg(n, patch); auto fm = fx_msg(n, fxcur); out.insert(out.end(), fm.begin(), fm.end());
+        const auto coreAlive = alive;
+        std::vector<uint8_t> expPatch; FxVals expFx; int expProg = 0;
+        { std::lock_guard<std::mutex> cl(control_m); expPatch = patch; expFx = fxcur; expProg = prog; }
+        std::string nm = sanitize_filename(patch_name(expPatch));
+        std::string f = platform::pick_save(nm + ".syx", {"syx", "fxp"});
+        if (!coreAlive->load(std::memory_order_acquire) || f.empty()) return;
+        if (lower_ext(f) == "fxp") { write_file(f, make_fxp(expPatch, expFx)); return; }
+        int n = expProg >= 0 && expProg < 400 ? expProg : 0;
+        auto out = patch_msg(n, expPatch); auto fm = fx_msg(n, expFx); out.insert(out.end(), fm.begin(), fm.end());
         write_file(f, out);
     } else if (t == "bankimport") {
+        const auto coreAlive = alive;
         int b = msg["b"].i(); if (b < 0 || b >= 26) return;
-        std::string f = platform::pick_open({"syx", "fxb"}); if (f.empty()) return; auto d = read_file(f); int k = 0;
+        std::string f = platform::pick_open({"syx", "fxb"});
+        if (!coreAlive->load(std::memory_order_acquire) || f.empty()) return;
+        auto d = read_file(f); int k = 0;
         { std::lock_guard<std::mutex> l(libm);
           if (lower_ext(f) == "fxb") {
             auto r = read_fx_file(d);
@@ -419,58 +617,119 @@ void Core::handle(const Json& msg) {
                 for (auto& [slot, p, fv] : r) { int n = b * 100 + (slot < 0 ? k : slot % 100); auto q = normalize_patch(p); q.resize(173, 0); bankfile[n] = q; bankfx[n] = fv; ++k; }
                 save_bank(b); }
           } else k = import_bank(d, b); }
-        send_list(); if (js) js(fmt("toast('BANK %c: %d PATCHES')", 'A' + b, k));
+        send_list(); eval_js(fmt("toast('BANK %c: %d PATCHES')", 'A' + b, k));
     } else if (t == "bankexport") {
+        const auto coreAlive = alive;
         int b = msg["b"].i(); if (b < 0 || b >= 26) return;
-        std::string f = platform::pick_save(fmt("PRO8 bank %c.syx", 'A' + b), {"syx", "fxb"}); if (f.empty()) return;
-        std::lock_guard<std::mutex> l(libm);
-        if (lower_ext(f) == "fxb") write_file(f, make_fxb(b));
-        else write_file(f, bank_data(b, b < 4 ? b * 100 : 0));   // banks A-D keep the unit's numbers (the file loads on the unit)
+        std::string f = platform::pick_save(fmt("PRO8 bank %c.syx", 'A' + b), {"syx", "fxb"});
+        if (!coreAlive->load(std::memory_order_acquire) || f.empty()) return;
+        std::vector<uint8_t> out;
+        { std::lock_guard<std::mutex> l(libm); out = lower_ext(f) == "fxb" ? make_fxb(b) : bank_data(b, b < 4 ? b * 100 : 0); }
+        write_file(f, out);
     } else if (t == "fx") {
         int k = msg["k"].i(), v = msg["v"].i(); if (k < 0 || k >= p800fx::FX_N) return;
-        fxcur[k] = (uint16_t)std::clamp(v, 0, 65535); std::lock_guard<std::mutex> l(m); fx.set(k, fxcur[k]);
+        const uint16_t clamped = (uint16_t)std::clamp(v, 0, 65535);
+        std::lock_guard<std::mutex> cl(control_m);
+        fxcur[k] = clamped;
+        std::lock_guard<std::mutex> l(m); fx.set(k, clamped);
     } else if (t == "tempo") {
-        ui_bpm = msg["v"].num(); if (daw_sync) return;
-        bpm = ui_bpm; std::lock_guard<std::mutex> l(m); eng.set_tempo(bpm); fx.set_tempo(bpm);
+        double v = bounded(msg["v"].num(120.0), 20.0, 300.0, 120.0);
+        std::lock_guard<std::mutex> cl(control_m);
+        ui_bpm = v;
+        if (daw_sync.load(std::memory_order_relaxed)) return;
+        bpm.store(v, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> l(m); eng.set_tempo(v); fx.set_tempo(v);
     } else if (t == "dawsync") {
-        daw_sync = msg["on"].i() != 0; clk_n = 0; clk_shown = -1; save_pref(plugin ? "hostsync" : "dawsync", daw_sync);
-        if (!daw_sync) { bpm = ui_bpm; { std::lock_guard<std::mutex> l(m); eng.set_tempo(bpm); fx.set_tempo(bpm); } if (js) js(fmt("setBpm(%.0f, 0)", ui_bpm)); }
-        else if (js) js("setBpm(null, 1)");
+        const bool on = msg["on"].i() != 0;
+        double curUiBpm = 120.0;
+        {
+            std::lock_guard<std::mutex> cl(control_m);
+            daw_sync.store(on, std::memory_order_relaxed);
+            clk_n = 0; clk_shown.store(-1.0, std::memory_order_relaxed);
+            curUiBpm = ui_bpm;
+            save_pref(plugin ? "hostsync" : "dawsync", on);
+            if (!on) {
+                bpm.store(curUiBpm, std::memory_order_relaxed);
+                std::lock_guard<std::mutex> l(m); eng.set_tempo(curUiBpm); fx.set_tempo(curUiBpm);
+            }
+        }
+        if (!on) eval_js(fmt("setBpm(%.0f, 0)", curUiBpm));
+        else eval_js("setBpm(null, 1)");
     } else if (t == "arp") {
-        arp.mode = msg["mode"].i(); arp.oct = msg["oct"].i(); arp.div = msg["div"].i();
+        std::lock_guard<std::mutex> cl(control_m);
+        arp.mode = std::clamp(msg["mode"].i(-1), -1, 6);
+        arp.oct = std::clamp(msg["oct"].i(1), 1, 3);
+        arp.div = std::clamp(msg["div"].i(6), 0, 9);
         std::lock_guard<std::mutex> l(m); eng.set_arp(arp.mode, arp.oct, arp.div);
     } else if (t == "lfosync") {
-        arp.lfos = msg["on"].i(); arp.lfod = msg["div"].i(); std::lock_guard<std::mutex> l(m); eng.set_lfo_sync(arp.lfos != 0, arp.lfod);
-    } else if (t == "spread") { st.spread = msg["v"].num(); save_pref("spread", st.spread); apply_settings();
-    } else if (t == "vintage") { st.vint = msg["v"].num(); save_pref("vintage", st.vint); apply_settings();
-    } else if (t == "tune") { st.tune = msg["hz"].num(); save_pref("tune", st.tune); apply_settings();
-    } else if (t == "voices") { st.voices = msg["n"].i(); save_pref("voices", st.voices); apply_settings();
-    } else if (t == "univoices") { st.uni = msg["n"].i(); save_pref("univoices", st.uni); apply_settings();
-    } else if (t == "panic") { std::lock_guard<std::mutex> l(m); eng.all_notes_off();
+        std::lock_guard<std::mutex> cl(control_m);
+        arp.lfos = msg["on"].i() != 0 ? 1 : 0;
+        arp.lfod = std::clamp(msg["div"].i(4), 0, 10);
+        std::lock_guard<std::mutex> l(m); eng.set_lfo_sync(arp.lfos != 0, arp.lfod);
+    } else if (t == "spread") {
+        std::lock_guard<std::mutex> cl(control_m);
+        st.spread = bounded(msg["v"].num(1.5), 0.0, 10.0, 1.5); save_pref("spread", st.spread); apply_settings();
+    } else if (t == "vintage") {
+        std::lock_guard<std::mutex> cl(control_m);
+        st.vint = bounded(msg["v"].num(0.5), 0.0, 1.0, 0.5); save_pref("vintage", st.vint); apply_settings();
+    } else if (t == "tune") {
+        std::lock_guard<std::mutex> cl(control_m);
+        st.tune = bounded(msg["hz"].num(440.0), 415.0, 465.0, 440.0); save_pref("tune", st.tune); apply_settings();
+    } else if (t == "voices") {
+        std::lock_guard<std::mutex> cl(control_m);
+        st.voices = std::clamp(msg["n"].i(8), 1, p800::NV); save_pref("voices", st.voices); apply_settings();
+    } else if (t == "univoices") {
+        std::lock_guard<std::mutex> cl(control_m);
+        st.uni = std::clamp(msg["n"].i(8), 1, p800::NV_HW); save_pref("univoices", st.uni); apply_settings();
+    } else if (t == "panic") { all_notes_off();
     } else if (t == "ready") { ui_ready(); }
 }
 // ---------------------------------------------------------------- plugin state (JSON, same format as 1.0.x)
 std::string Core::get_state() {
+    std::lock_guard<std::mutex> cl(control_m);
     std::string f; for (size_t k = 0; k < fxcur.size(); ++k) f += (k ? "," : "") + std::to_string(fxcur[k]);
     auto B = [](bool b) { return std::string(b ? "true" : "false"); };
     return "{\"v\":1,\"prog\":" + std::to_string(prog) + ",\"patch\":" + json_quote(base64_encode(patch)) + ",\"fx\":[" + f + "]"
         + ",\"vint\":" + json_num(st.vint) + ",\"spread\":" + json_num(st.spread) + ",\"tune\":" + json_num(st.tune)
         + ",\"voices\":" + std::to_string(st.voices) + ",\"uni\":" + std::to_string(st.uni) + ",\"polyuni\":" + B(st.polyuni) + ",\"mono\":" + B(st.mono)
         + fmt(",\"arp\":[%d,%d,%d,%d,%d]", arp.mode, arp.oct, arp.div, arp.lfos, arp.lfod)
-        + ",\"gain\":" + json_num(gain) + ",\"sync\":" + B(daw_sync) + ",\"bpm\":" + json_num(ui_bpm) + "}";
+        + ",\"gain\":" + json_num(gain.load(std::memory_order_relaxed)) + ",\"sync\":" + B(daw_sync.load(std::memory_order_relaxed)) + ",\"bpm\":" + json_num(ui_bpm) + "}";
 }
 bool Core::set_state(const std::string& data) {
+    if (data.size() > MaxStateBytes) return false;
     Json d = Json::parse(data); if (d.type != Json::Obj) return false;
     auto p = base64_decode(d["patch"].str()); if (p.size() < 150) return false;
-    patch = normalize_patch(p); patch.resize(173, 0);
-    prog = d["prog"].i(); const Json& f = d["fx"]; for (int k = 0; k < p800fx::FX_N && k < (int)f.a.size(); ++k) fxcur[k] = (uint16_t)f.a[k].i();
-    st.vint = d["vint"].num(); st.spread = d["spread"].num(); st.tune = d["tune"].num() != 0 ? d["tune"].num() : 440;
-    st.voices = d["voices"].i() ? d["voices"].i() : 8; st.uni = d["uni"].i() ? d["uni"].i() : 8; st.polyuni = d["polyuni"].truthy(); st.mono = d["mono"].truthy();
-    const Json& a = d["arp"]; if (a.a.size() == 5) { arp.mode = a.a[0].i(); arp.oct = a.a[1].i(); arp.div = a.a[2].i(); arp.lfos = a.a[3].i(); arp.lfod = a.a[4].i(); }
-    if (d.has("gain")) gain = d["gain"].num();
-    if (d.has("sync")) daw_sync = d["sync"].truthy();
-    if (d.has("bpm")) { ui_bpm = d["bpm"].num(); if (!daw_sync) bpm = ui_bpm; }
-    apply_engine(); apply_fx(); apply_settings(); ui_ready(); return true;
+    {
+        std::lock_guard<std::mutex> cl(control_m);
+        patch = normalize_patch(p); patch.resize(173, 0);
+        prog = std::clamp(d["prog"].i(0), 0, 2599);
+        const Json& f = d["fx"];
+        for (int k = 0; k < p800fx::FX_N && k < (int)f.a.size(); ++k) fxcur[k] = (uint16_t)std::clamp(f.a[k].i(), 0, 65535);
+        st.vint = bounded(d["vint"].num(0.5), 0.0, 1.0, 0.5);
+        st.spread = bounded(d["spread"].num(1.5), 0.0, 10.0, 1.5);
+        st.tune = bounded(d["tune"].num(440.0), 415.0, 465.0, 440.0);
+        st.voices = std::clamp(d["voices"].i(8), 1, p800::NV);
+        st.uni = std::clamp(d["uni"].i(8), 1, p800::NV_HW);
+        st.polyuni = d["polyuni"].truthy();
+        st.mono = d["mono"].truthy();
+        const Json& a = d["arp"];
+        if (a.a.size() == 5) {
+            arp.mode = std::clamp(a.a[0].i(-1), -1, 6);
+            arp.oct = std::clamp(a.a[1].i(1), 1, 3);
+            arp.div = std::clamp(a.a[2].i(6), 0, 9);
+            arp.lfos = a.a[3].i() != 0 ? 1 : 0;
+            arp.lfod = std::clamp(a.a[4].i(4), 0, 10);
+        }
+        if (d.has("gain")) gain.store(bounded(d["gain"].num(1.0), 0.05, 4.0, 1.0), std::memory_order_relaxed);
+        if (d.has("sync")) daw_sync.store(d["sync"].truthy(), std::memory_order_relaxed);
+        if (d.has("bpm")) {
+            ui_bpm = bounded(d["bpm"].num(120.0), 20.0, 300.0, 120.0);
+            if (!daw_sync.load(std::memory_order_relaxed)) bpm.store(ui_bpm, std::memory_order_relaxed);
+        }
+        apply_engine(); apply_fx(); apply_settings();
+    }
+    ui_ready();
+    return true;
 }
 
 }  // namespace pro8

@@ -1,5 +1,48 @@
 # Changelog
 
+## Unreleased
+
+Merges mtzvfilm's PRO8 1.0.4 (engine, effects and plug-in stability release) into the SP-16 port. The desktop
+render test matches upstream 1.0.4 bit for bit on macOS. The SP-16 engine and effects keep their optimizations
+and match upstream 1.0.4's desktop output to within float rounding (−150 dBFS or lower).
+
+Upstream 1.0.4 changes the SP-16 sound in these places:
+
+- At 44.1 kHz the engine's second output low-pass is capped at 0.45 of the oversampled rate, 39.69 kHz instead of
+  41 kHz. This raises the response by at most 0.05 dB below 20 kHz. Nothing changes at 48 and 96 kHz. For a
+  chord played on a fresh instance of each of the 100 factory patches, which leave the effects off, this is the
+  only change.
+- Effects switched on or off fade with an 8 ms time constant, and an effect switched off clears its buffers
+  once it is silent. A type change fades the old type out before the new one fades in. The chorus
+  reads one sample later. Tape and BBD delay repeats are tone-filtered on both sides, and PingPong repeats are
+  high-passed at 70 Hz on both sides. Delay glide no longer depends on the sample rate. Reverb size and pre-delay
+  move smoothly, and the pre-delay reads between samples.
+- The arpeggiator takes the velocity of each new note, and the sustain pedal holds arpeggiated keys. Repeated
+  keys were already ignored on SP-16.
+- A note that starts on a silent voice resets the sample-and-hold CV filters. Voices above a lowered polyphony
+  ring out. Denormals are flushed. A non-finite filter or output value is replaced with silence and the filter
+  state behind it is cleared; the desktop plug-ins also reset the engine and effects.
+- Aftertouch to the VCA and pitch bend to volume are active in the engine, but the SP-16 panel does not expose
+  them and no factory patch uses them.
+
+Other changes:
+
+- On SP-16 the merge costs more CPU than 1.1.1. An eight-note chord with filter LFO, chorus, delay and reverb uses
+  12.3–12.9% more instructions per 64-frame callback in Cortex-A9 emulation at 44.1 kHz. With four sample-timed
+  parameter edits per callback it uses 14.9–15.4% more. Most of the increase comes from upstream's per-sample
+  denormal flush in the engine and from its new effect gating, tone filtering and reverb smoothing. The effects
+  skip gate and glide updates once these have settled, and the SP-16 build caches the aftertouch and bend-to-volume
+  conditions. On SP-16 this saves 1.6–2.6% of the merged cost without changing the output, and the desktop render
+  still matches upstream 1.0.4 bit for bit. CPU headroom on a physical SP-16 has not been measured.
+- The SP-16 plug-in runs the effects until their fade-out has finished, so an effect switched off no longer
+  keeps its old tail.
+- The desktop plug-ins take upstream's panel fixes (fine Shift-drag, Delete disabled on empty slots), its
+  lock-free panel and tempo updates, its macOS class isolation, its note-choke and reset handling, and its
+  safer preset and settings files. Like upstream 1.0.4, they refuse to activate below 8 kHz or above 768 kHz.
+- The desktop render test now covers the arpeggiator, poly-unison stealing, aftertouch, effect switching at
+  three sample rates, silent tails, and an effects reset after the reverb has settled. The Windows build compares
+  its output with upstream 1.0.4.
+
 ## 1.1.1 — 2026-12-04
 
 This regular release replaces 1.1.0. It contains the SP-16 optimizations from Beta 1 and Beta 2 and does not
@@ -34,6 +77,20 @@ change the sound.
 - Reduced per-voice DSP calculations on desktop and SP-16. Desktop rendering also skips fully idle voices and takes a direct stereo output path with all effects bypassed. Existing desktop projects retain their plug-in IDs and polyphony settings.
 - Desktop plug-in scans can read the descriptor without touching the user preset directory. The first instrument instance still loads the same factory and user banks.
 - Fixed non-finite desktop output at low host sample rates by keeping the output filters below the internal Nyquist frequency.
+
+## 1.0.4 — 2026-12-04
+
+Engine, effects and plugin stability release.
+
+- DSP: `AT VCA` (aftertouch to amplifier) and `BEND -> VOL` are now active
+- Fix (DSP): output low-pass filters stay stable at lower sample rates (e.g. 32 kHz)
+- Fix (DSP): arpeggiator with sustain pedal no longer leaves hanging notes after releasing keys and pedal; arpeggio stepping and multi-core voice dispatch are now allocation-free on the audio thread
+- Fix (DSP): smoother voice stealing in unison/poly-unison, clean release tail when lowering polyphony, denormal flushing and NaN/Inf protection
+- Effects: click-free on/off gating and buffer clearing on bypass/mode switch, symmetric L/R delay tone filtering, sample-rate-independent delay glide, smoothed reverb size and pre-delay
+- Plugin: panel MIDI CCs and host BPM display updates are dispatched lock-free to the main thread on both macOS and Windows (fixes a potential use-after-free on macOS); added `CLAP_EVENT_NOTE_CHOKE` and direct `reset()` handling
+- Fix (macOS): versioned Objective-C WebView/bridge classes to avoid class collisions when multiple versions are loaded in a host
+- Fix (Panel): `Shift`-drag on knobs now gives fine control instead of coarse; disabled Delete on empty preset slots
+- Core: locale-independent JSON parser/writer, safer atomic preset/settings file writes, and lifetime guards around modal file dialogs
 
 ## 1.0.3 — 2026-11-27
 

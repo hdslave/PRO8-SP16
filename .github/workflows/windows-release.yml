@@ -32,12 +32,12 @@ jobs:
           cmake --build plugin/build --config Release --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./plugin/make_zip_win.ps1
-      - name: Compare multivoice stereo output to 1.0.3
+      - name: Compare desktop stereo output to upstream 1.0.4
         shell: cmd
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           mkdir reference
-          git archive -o baseline.tar f475b3468254104ac3e345bf94df30a9ed79e415 dsp core/basic_patch.h || exit /b 1
+          git archive -o baseline.tar 0b5b44471238c50e5d2bd8255ff14f63588d7e17 dsp core/basic_patch.h || exit /b 1
           tar -xf baseline.tar -C reference || exit /b 1
           cl /nologo /EHsc /std:c++17 /O2 /utf-8 /D_USE_MATH_DEFINES /Ireference\dsp /Ireference\core plugin\tests\desktop_render.cpp reference\dsp\p800_engine.cpp /Fe:reference-render.exe || exit /b 1
           reference-render.exe reference.raw || exit /b 1

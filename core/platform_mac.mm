@@ -8,7 +8,10 @@
 namespace pro8::platform {
 
 std::string banks_dir() {
-    NSString* d = [[NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject] stringByAppendingPathComponent:@"PRO8/Banks"];
+    NSString* base = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+    if (!base) return "";
+    NSString* d = [base stringByAppendingPathComponent:@"PRO8/Banks"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
     return d.UTF8String ?: "";
 }
 static NSArray<UTType*>* types(const std::vector<std::string>& exts) {
@@ -27,9 +30,14 @@ std::string pick_save(const std::string& name, const std::vector<std::string>& e
 }
 static NSUserDefaults* prefs() { static NSUserDefaults* u = [[NSUserDefaults alloc] initWithSuiteName:@"com.mtzvfilm.pro8"]; return u; }
 bool pref_get(const char* key, double& v) {
-    NSString* k = [NSString stringWithUTF8String:key]; if (![prefs() objectForKey:k]) return false;
+    if (!key) return false;
+    NSString* k = [NSString stringWithUTF8String:key]; if (!k || ![prefs() objectForKey:k]) return false;
     v = [prefs() doubleForKey:k]; return true;
 }
-void pref_set(const char* key, double v) { [prefs() setDouble:v forKey:[NSString stringWithUTF8String:key]]; }
+void pref_set(const char* key, double v) {
+    if (!key) return;
+    NSString* k = [NSString stringWithUTF8String:key];
+    if (k) [prefs() setDouble:v forKey:k];
+}
 
 }  // namespace pro8::platform

@@ -507,8 +507,6 @@ struct Plugin {
     {
         // A fixed quietness window keeps sleep decisions independent of host block splits.
         // The delay line can stay silent for 2.5 seconds between repeats.
-        const bool wet = values[ChorusOn] || values[DelayOn] || values[ReverbOn];
-        const uint32_t window = wet ? static_cast<uint32_t>(sampleRate * 3) : 256;
         while (frames) {
             if (sleeping) {
                 std::fill_n(left, frames, 0.0f);
@@ -516,6 +514,8 @@ struct Plugin {
                 return;
             }
             const auto chunk = std::min<uint32_t>(frames, mono.size() - quietBlockPosition);
+            // An effect switched off fades for 8 ms and then clears its buffers; until then the effects still run.
+            const bool wet = !fx.bypassed();
             if (wet) {
                 engine.render(mono.data(), chunk);
                 fx.process(mono.data(), left, right, chunk);
@@ -548,7 +548,7 @@ struct Plugin {
                 quietFrames = quietBlock && !heldCount && !engine.sounding() ? quietFrames + mono.size() : 0;
                 quietBlock = true;
                 quietBlockPosition = 0;
-                sleeping = quietFrames >= window;
+                sleeping = quietFrames >= (wet ? static_cast<uint32_t>(sampleRate * 3) : 256u);
             }
         }
     }

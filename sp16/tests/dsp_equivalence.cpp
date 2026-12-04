@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "p800_engine.h"
+#include "p800_fx.h"
 
 #include <algorithm>
 #include <array>
@@ -41,6 +42,18 @@ static bool check_phase()
     }
     for (int i = 0; i <= 65536; ++i)
         if (!same(2.5 * p800math::pi * i / 65536)) return false;
+    return true;
+}
+
+// The reverb gains use exp2(LOG2_TEN * x) in place of pow(10, x).
+static bool check_pow10()
+{
+    for (int i = -200000; i <= 2000; ++i) {
+        const double exponent = i * 1.0e-5 + (i % 7) * 1.3e-11;
+        const double expected = p800math::pow(10.0, exponent);
+        const double actual = p800math::exp2(p800fx::LOG2_TEN * exponent);
+        if (std::memcmp(&actual, &expected, sizeof actual) != 0) return false;
+    }
     return true;
 }
 
@@ -121,6 +134,7 @@ int main()
 {
     if (!check_noise()) { std::fputs("Voice noise sequence changed\n", stderr); return 1; }
     if (!check_phase()) { std::fputs("Modulation phase reduction changed\n", stderr); return 1; }
+    if (!check_pow10()) { std::fputs("Reverb gain power of ten changed\n", stderr); return 1; }
     if (!check_polyphonic_envelopes()) return 1;
     if (!check_render_boundaries()) { std::fputs("FIR output differs across render boundaries\n", stderr); return 1; }
 }

@@ -35,19 +35,20 @@ file(MAKE_DIRECTORY ${RES}/banks)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../core/ui.html ${RES}/ui.html COPYONLY)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE ${RES}/LICENSE.txt COPYONLY)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/resources/THIRD_PARTY_LICENSES.txt ${RES}/THIRD_PARTY_LICENSES.txt COPYONLY)
-file(GLOB SEED_BANKS ${CMAKE_CURRENT_SOURCE_DIR}/resources/banks/*.syx)
+file(GLOB SEED_BANKS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/resources/banks/*.syx)
 foreach(f ${SEED_BANKS})
     get_filename_component(n ${f} NAME)
     configure_file(${f} ${RES}/banks/${n} COPYONLY)
 endforeach()
 
 set(CORE_SOURCES ../core/pro8_core.cpp ../dsp/p800_engine.cpp src/pro8_clap.cpp)
+option(PRO8_COPY_AFTER_BUILD "Install built macOS bundles into ~/Library/Audio/Plug-Ins" ON)
 if(APPLE)
     add_library(pro8-impl STATIC ${CORE_SOURCES} ../core/platform_mac.mm src/gui_mac.mm)
     target_link_libraries(pro8-impl PUBLIC clap "-framework Cocoa" "-framework WebKit" "-framework UniformTypeIdentifiers")
     target_compile_options(pro8-impl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc> -O2)
     set(PRO8_FORMATS CLAP VST3 AUV2)
-    option(PRO8_COPY "Install local desktop bundles after building" ON)
+    option(PRO8_COPY "Install local desktop bundles after building" ${PRO8_COPY_AFTER_BUILD})
 elseif(WIN32)
     # WebView2 SDK (headers + static loader) from NuGet; or point WEBVIEW2_DIR at an unpacked Microsoft.Web.WebView2 package
     set(WEBVIEW2_VERSION "1.0.2903.40" CACHE STRING "Microsoft.Web.WebView2 NuGet package version")
@@ -87,7 +88,8 @@ else()
     message(FATAL_ERROR "PRO8 builds on macOS and Windows (the panel needs WKWebView or WebView2)")
 endif()
 
-target_compile_definitions(pro8-impl PRIVATE PRO8_VERSION="${PRO8_VERSION}")
+string(REPLACE "." "_" PRO8_VER_ID "${PRO8_BUNDLE_VERSION}")
+target_compile_definitions(pro8-impl PRIVATE PRO8_VERSION="${PRO8_VERSION}" PRO8_VERSION_ID=${PRO8_VER_ID})
 
 make_clapfirst_plugins(
     TARGET_NAME pro8
@@ -108,13 +110,10 @@ make_clapfirst_plugins(
 )
 
 if(APPLE)
-    # clap-wrapper does not copy RESOURCE_DIRECTORY into the AUv2 bundle (yet): do it here, into the built and the installed copy
-    add_custom_command(TARGET pro8_auv2 POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory ${RES} $<TARGET_BUNDLE_DIR:pro8_auv2>/Contents/Resources
-        COMMENT "PRO8: resources into the AU bundle")
+    # clap-wrapper does not copy RESOURCE_DIRECTORY into the AUv2 bundle (yet): do it here, into the built (and optionally installed) copy
+    set(AU_RES_CMDS COMMAND ${CMAKE_COMMAND} -E copy_directory ${RES} $<TARGET_BUNDLE_DIR:pro8_auv2>/Contents/Resources)
     if(PRO8_COPY)
-        add_custom_command(TARGET pro8_auv2 POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory ${RES} "$ENV{HOME}/Library/Audio/Plug-Ins/Components/PRO8.component/Contents/Resources"
-            VERBATIM)
+        list(APPEND AU_RES_CMDS COMMAND ${CMAKE_COMMAND} -E copy_directory ${RES} $ENV{HOME}/Library/Audio/Plug-Ins/Components/PRO8.component/Contents/Resources)
     endif()
+    add_custom_command(TARGET pro8_auv2 POST_BUILD ${AU_RES_CMDS} COMMENT "PRO8: resources into the AU bundle")
 endif()
