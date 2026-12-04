@@ -3,7 +3,7 @@
 **An eight-voice analog polysynth for the TORAIZ SP-16 running hdslaveOS-SP16, with desktop editions for macOS and
 Windows (CLAP, VST3, AU).**
 
-![PRO8 running in hdslaveOS-SP16: the Filter bank on the CLOUD CHOIR patch, with the host's knob strip below](docs/media/sp16/pro8-in-hdslaveos-sp16.png)
+![PRO8 running in hdslaveOS-SP16 with the SP-16 Classic theme: the Filter bank on the CLOUD CHOIR patch, with the host's knob strip below](docs/media/sp16/pro8-in-hdslaveos-sp16.png)
 
 PRO8 is mtzvfilm's circuit-level emulation of the Behringer PRO-800, an eight-voice polysynth descended from the
 Prophet-600. This fork ports it to the SP-16 as a stereo CLAP instrument for
@@ -44,7 +44,8 @@ DSP by **mtzvfilm** · ig: [mtzv_film](https://instagram.com/mtzv_film) · SP-16
 | **Arp:** pattern, octaves, clock rate, gate, tempo source and tempo | **Reverb:** plate, hall or cloud, with size, pre-delay, damping and mix (shown switched on) |
 
 The panel images were rendered by the unit plug-in at the screen's native 780 × 285; 1.1.2 draws them pixel for
-pixel like 1.1.1. The top image shows the Linux ARM64 build of 1.1.1 running in the hdslaveOS-SP16 desktop preview.
+pixel like 1.1.1. The top image shows the 1.1.2 Linux ARM64 build in the hdslaveOS-SP16 desktop preview, built from
+hdslaveOS-SP16 `5bd59f2` and set to the SP-16 Classic theme.
 
 ### Install on the stick
 

@@ -124,6 +124,8 @@ each release.
   pitch bend and panic through the Linux ARM64 build. Its capture matches 1.1.1 byte for byte.
 - The panel's 18 bank keys and all 108 encoder assignments are checked against the plug-in's remote-control pages,
   and the panel images match 1.1.1 pixel for pixel.
+- In the hdslaveOS-SP16 desktop preview (`5bd59f2`), the Linux ARM64 build loads on a PLUGIN track, loads a factory
+  preset, opens its panel and drives the host's knob strip.
 
 The unit plug-in was tested under emulation, and the Linux ARM64 build through the hdslaveOS-SP16 host test. CPU
 headroom on a physical SP-16 has not been measured for this release.
