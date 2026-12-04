@@ -44,7 +44,7 @@ struct Voice {
     double steal = 0;                                   // >0: fast fade before a stolen voice restarts
     int pend_note = -1, pend_vel = 0;
     double interval = 0;                                // unison chord interval (semitones)
-    int uslot = -1; double pend_iv = 0;                 // unison slot (detune fan position), interval of a stolen voice's next note
+    int uslot = -1, pend_uslot = -1; double pend_iv = 0; // unison slot (detune fan position), pending slot/interval on steal
     double rja = 0, rjb = 0, rjf = 1;
     Memo m_inca, m_incb, m_hfa, m_hfb, m_gl, m_gq, m_ks, m_vc; Memo2 m_warp, m_vint;
     Memo mc_ta, mc_td, mc_tr, mc_fta, mc_ftd, mc_ftr, mc_sus, mc_md, mc_lpp, mc_fca, mc_fcb, mc_ndb, mc_cfl, mc_rk, mc_tr0;   // patch-derived (exact memos)
@@ -69,7 +69,10 @@ class Engine {
 public:
     explicit Engine(double sr = 48000.0);
     ~Engine();
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
     void set_sample_rate(double sr);
+    void reset();
     // smooth = a knob move: continuous values glide (~10 ms, like turning a pot), switches change at once; else (program
     // change) everything is instant
     void set_patch(const Patch& p, bool smooth = false) {

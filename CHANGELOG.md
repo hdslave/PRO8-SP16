@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.4 — 2026-12-04
+
+Engine, effects and plugin stability release.
+
+- DSP: `AT VCA` (aftertouch to amplifier) and `BEND -> VOL` are now active
+- Fix (DSP): output low-pass filters stay stable at lower sample rates (e.g. 32 kHz)
+- Fix (DSP): arpeggiator with sustain pedal no longer leaves hanging notes after releasing keys and pedal; arpeggio stepping and multi-core voice dispatch are now allocation-free on the audio thread
+- Fix (DSP): smoother voice stealing in unison/poly-unison, clean release tail when lowering polyphony, denormal flushing and NaN/Inf protection
+- Effects: click-free on/off gating and buffer clearing on bypass/mode switch, symmetric L/R delay tone filtering, sample-rate-independent delay glide, smoothed reverb size and pre-delay
+- Plugin: panel MIDI CCs and host BPM display updates are dispatched lock-free to the main thread on both macOS and Windows (fixes a potential use-after-free on macOS); added `CLAP_EVENT_NOTE_CHOKE` and direct `reset()` handling
+- Fix (macOS): versioned Objective-C WebView/bridge classes to avoid class collisions when multiple versions are loaded in a host
+- Fix (Panel): `Shift`-drag on knobs now gives fine control instead of coarse; disabled Delete on empty preset slots
+- Core: locale-independent JSON parser/writer, safer atomic preset/settings file writes, and lifetime guards around modal file dialogs
+
 ## 1.0.3 — 2026-11-27
 
 - Fix (macOS, Audio Unit): the panel stayed black in Logic, Ableton Live and other AU hosts. The AU wrapper starts the
