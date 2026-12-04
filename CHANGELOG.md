@@ -28,12 +28,17 @@ Upstream 1.0.4 changes the SP-16 sound in these places:
 Other changes:
 
 - On SP-16 the merge costs more CPU than 1.1.1. An eight-note chord with filter LFO, chorus, delay and reverb uses
-  12.3–12.9% more instructions per 64-frame callback in Cortex-A9 emulation at 44.1 kHz. With four sample-timed
-  parameter edits per callback it uses 14.9–15.4% more. Most of the increase comes from upstream's per-sample
-  denormal flush in the engine and from its new effect gating, tone filtering and reverb smoothing. The effects
-  skip gate and glide updates once these have settled, and the SP-16 build caches the aftertouch and bend-to-volume
-  conditions. On SP-16 this saves 1.6–2.6% of the merged cost without changing the output, and the desktop render
-  still matches upstream 1.0.4 bit for bit. CPU headroom on a physical SP-16 has not been measured.
+  5.5–6.2% more instructions per 64-frame callback in Cortex-A9 emulation at 44.1 kHz. With four sample-timed
+  parameter edits per callback it uses 8.8–9.4% more. Most of the increase is upstream's new effect gating, tone
+  filtering and reverb smoothing. To keep the rest down, the SP-16 engine flushes denormals from its oscillator,
+  filter and output states every 64 frames instead of on every sample, tests the voice sum for a non-finite filter
+  output instead of each voice, and caches the aftertouch and bend-to-volume conditions. In every build the effects
+  skip gate and glide updates once these have settled. The effects keep upstream's per-sample flush, which ends
+  their feedback tails. Compared with upstream's per-sample flush and checks, the SP-16 output changes only in
+  release tails, more than 600 dB below full scale, and the desktop render matches upstream 1.0.4 bit for bit. CPU
+  headroom on a physical SP-16 has not been measured.
+- The SP-16 tests check that a released chord falls to exact silence without subnormal output, and that the tail
+  does not depend on the callback sizes.
 - The SP-16 plug-in runs the effects until their fade-out has finished, so an effect switched off no longer
   keeps its old tail.
 - The desktop plug-ins take upstream's panel fixes (fine Shift-drag, Delete disabled on empty slots), its

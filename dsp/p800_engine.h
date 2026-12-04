@@ -326,6 +326,8 @@ private:
     Voice::PitchTargets oscillator_targets(const Voice& v, int index, double vibrato, double lfoCents) const;
     void invalidate_pitch_targets() { for (auto& voice : V) voice.cachedSlot = Voice::uncachedSlot; }
     void update_oscillator_drift(Voice& voice) const;
+    void flush_block_states();
+    double silence_failed_filters(const int* active, int count, const double* outputs);
 #endif
     double last_pitch = -1;                          // last note played (glide start for a voice without history)
     Voice V[NV];

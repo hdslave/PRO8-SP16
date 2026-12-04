@@ -22,6 +22,13 @@ namespace p800 {
 
 static constexpr double PI = 3.14159265358979323846;
 static inline double flush_denorm(double x) { return std::fabs(x) < 1e-30 ? 0.0 : x; }
+#ifdef PRO8_SP16
+// The SP-16 build flushes the oscillator coupling, noise, filter and output states every 64 frames
+// (flush_block_states) instead of on every sample.
+static inline double flush_later(double x) { return x; }
+#else
+static inline double flush_later(double x) { return flush_denorm(x); }
+#endif
 // exp attack = RC charge toward 1.2 cut at 1.0 (measured t10/t50/t90 = 0.15/0.67/1.92 s at 40960 slow)
 static double EXP_ATT_TARGET = 1.2, EXP_ATT_TAU = 0.66;
 // exp decay/release = RC fall toward 5 % below the end level, cut there (t-6/t-20 dB ratio 3.0 as measured)
@@ -1149,8 +1156,8 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     }
     {   // per-VCO coupling capacitor and level-OTA input
         const double kh = mixer_step;
-        v.mx_a = flush_denorm(v.mx_a + kh * (oa - v.mx_a)); oa -= v.mx_a;
-        v.mx_b = flush_denorm(v.mx_b + kh * (ob - v.mx_b)); ob -= v.mx_b;
+        v.mx_a = flush_later(v.mx_a + kh * (oa - v.mx_a)); oa -= v.mx_a;
+        v.mx_b = flush_later(v.mx_b + kh * (ob - v.mx_b)); ob -= v.mx_b;
         if (MIX_OTA_K > 0) {
 #ifdef PRO8_SP16
             // The drive is memoryless and preserves polarity. Both coupling capacitors still track the oscillators.
@@ -1168,7 +1175,7 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     double x = mixer_gain(P.vol_a) * oa + mixer_gain(P.vol_b) * ob;
 #endif
     if (P.noise) {   // band-limited white noise (HW: flat to 4 kHz, -4.5 dB at 16 kHz) -> one-pole at 11 kHz, rms kept
-        v.nz = flush_denorm(v.nz + noise_c * (v.rnd() - v.nz));
+        v.nz = flush_later(v.nz + noise_c * (v.rnd() - v.nz));
 #ifdef PRO8_SP16
         x += controls.noiseLevel * v.nz * noise_norm;
 #else
@@ -1287,11 +1294,13 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
 #endif
     for (int st = 0; st < 4; ++st) {   // stages 2-4: each V3320 cell has its own input current limit (GB_STG2; 0 = off)
         if (st > 0 && GB_STG2 > 0) y = GB_STG_ONE != 0 ? GB_STG_ONE * cell(GB_STG_ONE * y, GB_STG2, GB_STG_E) : GB_STG2 * ftanh(y / GB_STG2);
-        double vv = (ain * y - v.s[st]) * Gl; double o = vv + v.s[st]; v.s[st] = flush_denorm(o + vv); y = o; if (st == 1) y2 = y; }
-    double y2l; { double vv = (y2 - v.s[4]) * Gq; y2l = vv + v.s[4]; v.s[4] = flush_denorm(y2l + vv); }
+        double vv = (ain * y - v.s[st]) * Gl; double o = vv + v.s[st]; v.s[st] = flush_later(o + vv); y = o; if (st == 1) y2 = y; }
+    double y2l; { double vv = (y2 - v.s[4]) * Gq; y2l = vv + v.s[4]; v.s[4] = flush_later(y2l + vv); }
     { double fb = y - GB_RHF * y2 - (GB_R - GB_RHF) * y2l;
-      double vv = (fb - v.spost) * Gh; double o = vv + v.spost; v.spost = flush_denorm(o + vv); v.sfb = flush_denorm(fb - o); }
+      double vv = (fb - v.spost) * Gh; double o = vv + v.spost; v.spost = flush_later(o + vv); v.sfb = flush_later(fb - o); }
+#ifndef PRO8_SP16
     if (!std::isfinite(y)) { for (auto& s : v.s) s = 0; v.sfb = v.spost = 0; y = 0; }
+#endif
     y *= GB_OUT;
     // VCA (+ aftertouch VCA modulation and bend -> volume)
 #ifdef PRO8_SP16
@@ -1335,6 +1344,41 @@ void Engine::decimate_frames(const double* history, float* out, double gain) con
 }
 #endif
 
+#ifdef PRO8_SP16
+// A non-finite filter output makes the voice sum non-finite, so the sum is tested in place of each voice. A voice
+// whose filter failed restarts it from rest and adds silence for this sample, as the per-voice test does.
+double Engine::silence_failed_filters(const int* active, int count, const double* outputs) {
+    double mix = 0;
+    for (int k = 0; k < count; ++k) {
+        auto& v = V[active[k]];
+        if (std::isfinite(v.s[3])) {
+            mix += outputs[k];
+            continue;
+        }
+        for (auto& state : v.s) state = 0;
+        v.sfb = v.spost = 0;
+    }
+    return mix;
+}
+
+// Every voice is flushed, including one that has gone silent since the last flush.
+void Engine::flush_block_states() {
+    for (auto& v : V) {
+        for (double& state : v.s) state = flush_denorm(state);
+        v.spost = flush_denorm(v.spost);
+        v.sfb = flush_denorm(v.sfb);
+        v.mx_a = flush_denorm(v.mx_a);
+        v.mx_b = flush_denorm(v.mx_b);
+        v.nz = flush_denorm(v.nz);
+    }
+    hp_y = flush_denorm(hp_y);
+    lp1_x = flush_denorm(lp1_x);
+    lp1_y = flush_denorm(lp1_y);
+    bq_z1 = flush_denorm(bq_z1);
+    bq_z2 = flush_denorm(bq_z2);
+}
+#endif
+
 void Engine::render(float* out, int n) {
 #ifdef PRO8_SP16
     if (controls_dirty) update_controls();
@@ -1367,13 +1411,16 @@ void Engine::render(float* out, int n) {
     auto shared = [&](int s, double& lfo, double& vib) {   // per-sample global modulation (LFO, vibrato, arpeggio, knob glide)
 #ifdef PRO8_SP16
         s = control_frame++;
-        if ((s & 127) == 0)
+        if ((s & 127) == 0) {
             for (int i = 0; i < pool(); ++i) {
                 auto& v = V[i];
                 v.drift_a = drift_a_step * v.drift_a + drift_b_step * gauss(rng);
                 v.drift_b = drift_a_step * v.drift_b + drift_b_step * gauss(rng);
                 update_oscillator_drift(v);
             }
+            // Every 64 frames of the running count, so the result does not depend on how the host splits its calls.
+            flush_block_states();
+        }
 #endif
 #ifdef PRO8_SP16
         if (movingCount && (s & 15) == 0) {
@@ -1449,9 +1496,9 @@ void Engine::render(float* out, int n) {
     };
     auto output = [&](int s, double mix) {   // DC block, output filters, 2x decimation
         if (!std::isfinite(mix)) mix = 0;
-        double y = flush_denorm(hpa * (hp_y + mix - hp_x)); hp_x = mix; hp_y = y;
-        { double o = flush_denorm(lp1_b * y + lp1_b * lp1_x - lp1_a * lp1_y); lp1_x = y; lp1_y = o; y = o; }
-        { double o = bq_b0 * y + bq_z1; bq_z1 = flush_denorm(bq_b1 * y - bq_a1 * o + bq_z2); bq_z2 = flush_denorm(bq_b2 * y - bq_a2 * o); y = o; }
+        double y = flush_later(hpa * (hp_y + mix - hp_x)); hp_x = mix; hp_y = y;
+        { double o = flush_later(lp1_b * y + lp1_b * lp1_x - lp1_a * lp1_y); lp1_x = y; lp1_y = o; y = o; }
+        { double o = bq_b0 * y + bq_z1; bq_z1 = flush_later(bq_b1 * y - bq_a1 * o + bq_z2); bq_z2 = flush_later(bq_b2 * y - bq_a2 * o); y = o; }
         if (!std::isfinite(y)) { hp_x = hp_y = lp1_x = lp1_y = bq_z1 = bq_z2 = 0; y = 0; }
 #ifdef PRO8_SP16
         dec_buf[dec_pos + DEC_HISTORY] = y;
@@ -1563,15 +1610,20 @@ void Engine::render(float* out, int n) {
                 for (int i = 0; i < streamCount; ++i)
                     render_gated_envelopes(V[source[i]].envelopes, envelope[i], count);
             }
+            double voiceOutput[NV];
             for (int k = 0; k < na; ++k) {
                 auto& v = V[act[k]];
+                double y;
                 if (levels[k]) {
                     v.t_on += dt;
-                    mix += synthesize_voice(v, act[k], lfoCents, vib, lfo_pw_sm, levels[k][offset], 1.0);
+                    y = synthesize_voice(v, act[k], lfoCents, vib, lfo_pw_sm, levels[k][offset], 1.0);
                 } else {
-                    mix += tick_voice(v, act[k], lfoCents, vib, lfo_pw_sm);
+                    y = tick_voice(v, act[k], lfoCents, vib, lfo_pw_sm);
                 }
+                voiceOutput[k] = y;
+                mix += y;
             }
+            if (!std::isfinite(mix)) mix = silence_failed_filters(act, na, voiceOutput);
             ++offset;
 #else
             for (int k = 0; k < na; ++k) mix += tick_voice(V[act[k]], act[k], lfo, lfo_noise, vib, lfo_pw_sm);

@@ -85,6 +85,45 @@ static bool check_render_boundaries()
     return true;
 }
 
+// After a release the output reaches exact silence without passing through subnormal floats, and the tail is the
+// same however the host splits its calls.
+static bool check_silent_tail()
+{
+    p800::Engine whole(44100), split(44100);
+    constexpr std::array keys{45, 52, 57, 61};
+    for (auto* engine : {&whole, &split})
+        for (int key : keys) engine->note_on(key, 110);
+    std::array<float, 256> expected{}, actual{};
+    int silentBlocks = 0;
+    for (int block = 0; block < 12000 && silentBlocks < 400; ++block) {
+        if (block == 20)
+            for (auto* engine : {&whole, &split})
+                for (int key : keys) engine->note_off(key);
+        whole.render(expected.data(), expected.size());
+        for (int pos = 0; pos < int(actual.size());) {
+            const int n = std::min(1 + (pos + block) % 13, int(actual.size()) - pos);
+            split.render(actual.data() + pos, n);
+            pos += n;
+        }
+        if (std::memcmp(actual.data(), expected.data(), actual.size() * sizeof(float)) != 0) {
+            std::fprintf(stderr, "Tail differs across render boundaries in block %d\n", block);
+            return false;
+        }
+        for (float x : expected) {
+            if (x != 0 && std::fabs(x) < std::numeric_limits<float>::min()) {
+                std::fprintf(stderr, "Subnormal output in block %d\n", block);
+                return false;
+            }
+        }
+        silentBlocks = std::all_of(expected.begin(), expected.end(), [](float x) { return x == 0; }) ? silentBlocks + 1 : 0;
+    }
+    if (silentBlocks < 400) {
+        std::fputs("The tail did not reach silence\n", stderr);
+        return false;
+    }
+    return true;
+}
+
 // Single-frame calls use the scalar path. Compare every output while voices
 // move into and out of a shared envelope and the host changes the patch.
 static bool check_polyphonic_envelopes()
@@ -137,4 +176,5 @@ int main()
     if (!check_pow10()) { std::fputs("Reverb gain power of ten changed\n", stderr); return 1; }
     if (!check_polyphonic_envelopes()) return 1;
     if (!check_render_boundaries()) { std::fputs("FIR output differs across render boundaries\n", stderr); return 1; }
+    if (!check_silent_tail()) return 1;
 }
