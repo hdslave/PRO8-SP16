@@ -1,24 +1,77 @@
-# PRO8
+# PRO8 for SP-16
 
-> **SP-16 edition:** the stereo CLAP port for hdslaveOS-SP16 has 18 six-knob banks and the original factory patches. See the [SP-16 controls and build guide](sp16/README.md).
+**An eight-voice analog polysynth for the TORAIZ SP-16 running hdslaveOS-SP16, with desktop editions for macOS and
+Windows (CLAP, VST3, AU).**
 
-**An 8-voice analog polysynth plugin for macOS and Windows — CLAP, VST3 and AU.**
+![PRO8 1.1.1 running in hdslaveOS-SP16: the Filter bank on the CLOUD CHOIR patch, with the host's knob strip below](docs/media/sp16/pro8-in-hdslaveos-sp16.png)
 
-![PRO8](docs/media/pro8.png)
+PRO8 is mtzvfilm's circuit-level emulation of the Behringer PRO-800, an eight-voice polysynth descended from the
+Prophet-600. This fork ports it to the SP-16 as a stereo CLAP instrument for
+[hdslaveOS-SP16](https://github.com/hdslave/hdslaveOS-SP16). The port uses the same calibrated engine and has a new
+touchscreen panel in which every bank maps directly to the SP-16's six encoders. It also includes the desktop
+plug-ins.
 
-PRO8 is a circuit-level emulation of the Behringer PRO-800, a modern 8-voice poly descended from the Prophet-600.
-It was built side by side with a real unit, with every stage of the signal path measured on the hardware and
-matched in the code — not designed by ear, not approximated from a manual.
+DSP by **mtzvfilm** · ig: [mtzv_film](https://instagram.com/mtzv_film) · SP-16 port by **hdslave**
 
-DSP by **mtzvfilm** · ig: [mtzv_film](https://instagram.com/mtzv_film)
+### ⬇ [Download PRO8 1.1.1](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.1): SP-16 instrument · macOS universal CLAP, VST3 and AU · Windows x64 VST3 and CLAP
 
-### ⬇ [Download PRO8 1.1.1 Beta 2 (work in progress)](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.1-beta.2) — SP-16 instrument · macOS universal CLAP, VST3 and AU · Windows x64 VST3 and CLAP
+## PRO8 on the SP-16
 
-This beta focuses on eight-voice SP-16 performance. Audio comparisons and CPU profiling used Cortex-A9 emulation. Physical SP-16 playback is awaiting verification. [Stable 1.1.0 downloads](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.0).
+- **A panel built for the unit.** Its 94 parameters are arranged in 18 banks of six, with black painted metal,
+  red segment readouts and a meter under each display. Tap a bank, or turn the big selector, and the six encoders
+  and the host's knob strip follow it.
+- **The full engine.** It has eight voices per instance, two oscillators per voice, the four-pole resonant filter
+  with self-oscillation, 2× oversampling, poly-mod and the arpeggiator with host tempo sync. The effects are the
+  BBD chorus, a tape, BBD or ping-pong delay, and a plate, hall or cloud reverb.
+- **The factory bank.** All 100 PRO8 factory patches are available from the track's **PRESETS** menu, and your own
+  patches save to the shared preset library. Projects store the sound through CLAP state.
+- **Polyphonic MIDI from an external keyboard.** You can play up to eight notes at once, each with its own
+  velocity and release. Sustain and pitch bend also work. This needs the hdslaveOS-SP16 plug-in track MIDI routing,
+  as described in the [SP-16 guide](sp16/README.md#play-from-an-external-midi-keyboard).
+- **Tuned for the Cortex-A9 without changing the sound.** Every optimization was checked sample for sample against
+  the previous build. Compared with 1.1.0, an eight-note chord with filter LFO, chorus, delay and reverb uses
+  12.4–12.6% fewer instructions per audio callback in Cortex-A9 emulation.
 
-## Sound demos
+| | |
+| --- | --- |
+| ![Filter bank](docs/media/sp16/pro8-sp16-filter.png) | ![Osc A bank](docs/media/sp16/pro8-sp16-osc-a.png) |
+| **Filter:** cutoff, resonance, envelope amount, key tracking, velocity and aftertouch | **Osc A:** pitch, tune mode, pulse width and waveforms |
+| ![Amp Env bank](docs/media/sp16/pro8-sp16-amp-env.png) | ![LFO bank](docs/media/sp16/pro8-sp16-lfo.png) |
+| **Amp Env:** ADSR, curve and speed range | **LFO:** rate, six shapes, range, amount, fade-in and tempo sync |
+| ![Arp bank](docs/media/sp16/pro8-sp16-arp.png) | ![Reverb bank](docs/media/sp16/pro8-sp16-reverb.png) |
+| **Arp:** pattern, octaves, clock rate, gate, tempo source and tempo | **Reverb:** plate, hall or cloud, with size, pre-delay, damping and mix (shown switched on) |
 
-### 🔊 [Listen in the browser](https://mtzvfilm.github.io/PRO8/)
+The panel images were rendered by the 1.1.1 unit plug-in at the screen's native 780 × 285. The top image shows the
+Linux ARM64 build running in the hdslaveOS-SP16 desktop preview.
+
+### Install on the stick
+
+1. Download `PRO8-1.1.1-sp16.zip` from the [1.1.1 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.1).
+2. Extract it at the root of the hdslaveOS-SP16 stick. It adds `Plugins/PRO8.clap` and its guide and licenses in
+   `PluginDocs/PRO8-docs/`.
+3. Make a **PLUGIN** track, choose **PRO8** from **SELECT PLUGIN**, and select **OPEN UI**.
+
+The [SP-16 guide](sp16/README.md) lists all 18 banks and their encoders, explains keyboard setup and presets, and
+describes how to build the plug-in from source.
+
+### Testing
+
+The unit plug-in passes all 43 sp16plugins conformance checks under Cortex-A9 emulation. Its audio matches the
+previous build bit for bit across all 100 factory patches and all 27 effects-mode combinations. The hdslaveOS-SP16
+host test verifies eight-note polyphony, voice stealing, sustain, pitch bend and panic. CPU headroom on a physical
+SP-16 has not been measured for this release.
+
+## The desktop editions
+
+The macOS and Windows plug-ins are the original PRO8 desktop instrument. They have up to 64 voices, the WebView
+panel, the 26-bank preset library and `.syx`, `.fxp` and `.fxb` import and export. This release builds them from
+the same engine source as the SP-16 edition.
+
+![PRO8 desktop panel](docs/media/pro8.png)
+
+### Sound demos
+
+#### 🔊 [Listen in the browser](https://mtzvfilm.github.io/PRO8/)
 
 Rendered straight from the plugin engine with its built-in effects, presets from the PRO8 bank (no external processing):
 
@@ -43,7 +96,7 @@ Rendered straight from the plugin engine with its built-in effects, presets from
 
 ---
 
-## Measured, not guessed
+### Measured, not guessed
 
 The engine was calibrated against thousands of raw recordings taken from the hardware through a studio interface,
 using automated measurement scripts that drove the unit over MIDI and SysEx and analysed every take:
@@ -63,7 +116,7 @@ Whole presets were then compared hardware-vs-plugin by ear and by analysis until
 The result: the character of the instrument — its slightly different eight voices, its drift, the way the filter
 sings — not a generic "analog-style" synth.
 
-## Features
+### Features
 
 - 8-voice analog engine (up to 64 voices), 2× oversampled, multi-core voice rendering
 - Two VCOs per voice with saw / triangle / pulse, sync, poly-mod, noise
@@ -81,20 +134,20 @@ sings — not a generic "analog-style" synth.
 - MIDI CCs follow the PRO-800 MIDI map
 - Factory content: a 100-patch PRO8 bank (pads, ambient, drones, leads, arpeggios); your own PRO-800 banks load as .syx
 
-## Installing
+### Installing
 
-Download `PRO8-1.1.1-beta.2.pkg` from [Releases](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.1-beta.2). The installer is not signed
+Download `PRO8-1.1.1.pkg` from the [1.1.1 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.1). The installer is not signed
 with an Apple developer certificate: right-click it → **Open** (or System Settings → Privacy & Security → **Open Anyway**).
 The plugins are installed to `/Library/Audio/Plug-Ins`; presets live in `~/Library/Application Support/PRO8/Banks`.
 
-**Windows 10 / 11 (x64):** download `PRO8-1.1.1-beta.2-windows-x64.zip`, copy the folder `PRO8.vst3` to
+**Windows 10 / 11 (x64):** download `PRO8-1.1.1-windows-x64.zip`, copy the folder `PRO8.vst3` to
 `C:\Program Files\Common Files\VST3\` and `PRO8.clap` to `C:\Program Files\Common Files\CLAP\`. The panel needs the
 Microsoft Edge WebView2 Runtime (part of Windows 10 / 11). Presets live in `%APPDATA%\PRO8\Banks`; projects and
 presets move between macOS and Windows.
 
-## Building
+### Building the desktop plug-ins
 
-### macOS 11+ (Apple Silicon and Intel)
+#### macOS 11+ (Apple Silicon and Intel)
 
 CLAP, VST3 and AU, through [clap-wrapper](https://github.com/free-audio/clap-wrapper):
 
@@ -103,9 +156,9 @@ CLAP, VST3 and AU, through [clap-wrapper](https://github.com/free-audio/clap-wra
     git clone --branch v0.18.0 --depth 1 https://github.com/free-audio/clap-wrapper.git plugin/third_party/clap-wrapper
     cmake -S plugin -B plugin/build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build plugin/build          # installs to ~/Library/Audio/Plug-Ins
-    sh plugin/make_pkg.sh               # plugin/build/PRO8-1.1.1-beta.2.pkg (CLAP + VST3 + AU)
+    sh plugin/make_pkg.sh               # plugin/build/PRO8-1.1.1.pkg (CLAP + VST3 + AU)
 
-### Windows 10 / 11 (VST3 + CLAP)
+#### Windows 10 / 11 (VST3 + CLAP)
 
 Visual Studio 2022 with "Desktop development with C++", CMake and Git; the panel runs in WebView2.
 
@@ -113,7 +166,7 @@ Visual Studio 2022 with "Desktop development with C++", CMake and Git; the panel
     git clone --branch v0.18.0 --depth 1 https://github.com/free-audio/clap-wrapper.git plugin/third_party/clap-wrapper
     cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A x64
     cmake --build plugin/build --config Release
-    powershell -ExecutionPolicy Bypass -File plugin/make_zip_win.ps1   # plugin/build/PRO8-1.1.1-beta.2-windows-x64.zip
+    powershell -ExecutionPolicy Bypass -File plugin/make_zip_win.ps1   # plugin/build/PRO8-1.1.1-windows-x64.zip
 
 ## Layout
 
@@ -124,7 +177,8 @@ Visual Studio 2022 with "Desktop development with C++", CMake and Git; the panel
 | `core/platform_*` | the OS calls of the core (macOS / Windows) |
 | `core/ui.html` | the panel |
 | `plugin/` | CLAP plugin, VST3 / AU wrapping, panel window (`gui_mac.mm` WKWebView, `gui_win.cpp` WebView2), installers |
-| `docs/` | project page (GitHub Pages), screenshot and sound demos |
+| `sp16/` | the SP-16 edition: CLAP instrument, 18-bank panel, parameter map, stick packaging, DSP regression tests and the [SP-16 guide](sp16/README.md) |
+| `docs/` | project page, screenshots (`docs/media/sp16/` for the SP-16 panel) and sound demos |
 
 ## License
 
@@ -134,10 +188,15 @@ AudioUnitSDK (Apache 2.0, macOS), Microsoft WebView2 SDK loader (BSD 3-Clause, W
 `core/fonts/DSEG-LICENSE.txt`) — full texts in
 [`plugin/resources/THIRD_PARTY_LICENSES.txt`](plugin/resources/THIRD_PARTY_LICENSES.txt), also shipped inside every plugin bundle.
 
+The SP-16 edition is released under GPL-3.0-or-later. It also uses the sp16plugins template's bitmap drawing code
+and the CLAP and SP-16 screen headers (MIT), and the Barlow Condensed and DSEG14 Classic fonts (SIL OFL 1.1). The
+stick package includes all of these licenses. See the [SP-16 guide](sp16/README.md#license).
+
 ## Disclaimer
 
 PRO8 is an independent project, not affiliated with or endorsed by Behringer / Music Tribe or Sequential. Behringer, PRO-800,
 Sequential and Prophet-600 are trademarks of their respective owners; they are named only to describe the instrument that
 was measured. No factory presets or firmware of the hardware are distributed with PRO8. VST is a registered trademark of
 Steinberg Media Technologies GmbH; Audio Units is a trademark of Apple Inc.; Windows and Microsoft Edge are
-trademarks of Microsoft Corporation.
+trademarks of Microsoft Corporation. TORAIZ, SP-16 and Pioneer DJ are trademarks of their respective owners; the SP-16
+edition is an independent project, not affiliated with or endorsed by AlphaTheta or Pioneer DJ.

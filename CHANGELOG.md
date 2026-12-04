@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.1 — 2026-12-04
+
+This regular release replaces 1.1.0. It contains the SP-16 optimizations from Beta 1 and Beta 2 and does not
+change the sound.
+
+- On SP-16, an eight-note chord with filter LFO, chorus, delay and reverb uses 12.4–12.6% fewer instructions per
+  64-frame callback than 1.1.0 in Cortex-A9 emulation at 44.1 kHz. With four sample-timed parameter edits per
+  callback, it uses 11.3–11.5% fewer. CPU headroom on a physical SP-16 has not been measured.
+- Voices with matching envelope histories share envelope samples. Oscillator octave scales, envelope targets and
+  resonance gain are computed when the controls change, and the decimation filter computes four adjacent outputs
+  together. The arpeggiator skips silent voices between steps and keeps rendering release tails.
+- The SP-16 unit and Linux ARM64 builds match 1.1.0 and Beta 2 bit for bit across all 100 factory patches and all
+  27 effects-mode combinations. The desktop render matches Beta 2 byte for byte.
+- The README and SP-16 guide now cover the SP-16 port, including panel images rendered by the unit plug-in, the
+  full 18-bank encoder map, external keyboard setup, and what was tested where.
+
 ## 1.1.1 Beta 2 — 2026-12-03 (work in progress)
 
 - On SP-16, held voices with matching envelope histories share calculations. Staggered notes, voice stealing, and parameter automation retain their own timing.

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PRO8 — 8-voice analog polysynth plugin</title>
+<title>PRO8 for SP-16 — 8-voice analog polysynth</title>
 <style>
   :root { --bg:#000; --ink:#f2f2f2; --dim:#8a8a8a; --led:#ff2a1a; }
   * { box-sizing:border-box; }
@@ -9,6 +9,10 @@
   h1 { font-size:42px; letter-spacing:12px; margin:0 0 6px; font-weight:600; }
   .sub { color:var(--dim); letter-spacing:4px; font-size:13px; margin-bottom:28px; }
   img.shot { width:100%; border:1px solid #333; display:block; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px; }
+  .grid img { width:100%; border:1px solid #333; display:block; }
+  .cap { color:var(--dim); font-size:12px; letter-spacing:1px; margin-top:6px; }
+  @media (max-width:640px) { .grid { grid-template-columns:1fr; } }
   .dl { display:inline-block; margin:26px 0 8px; padding:12px 22px; border:1px solid var(--ink); color:var(--ink); text-decoration:none; letter-spacing:3px; font-size:14px; }
   .dl:hover { background:var(--ink); color:#000; }
   h2 { font-size:18px; letter-spacing:8px; margin:42px 0 16px; font-weight:600; }
@@ -21,10 +25,26 @@
 </style></head>
 <body><main>
   <h1>PRO∞</h1>
-  <div class="sub">PRO8 · 8 VOICE ANALOG · CLAP · VST3 · AU · MACOS · WINDOWS</div>
-  <img class="shot" src="media/pro8.png" alt="PRO8 panel">
-  <a class="dl" href="https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.1-beta.2">DOWNLOAD PRO8 1.1.1 BETA 2 · SP-16 · MACOS · WINDOWS</a>
-  <p><b>Work in progress.</b> This beta reduces eight-voice SP-16 processing cost in emulation. Physical SP-16 performance is awaiting verification. <a href="https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.0">Stable 1.1.0 downloads</a>.</p>
+  <div class="sub">PRO8 · 8 VOICE ANALOG · TORAIZ SP-16 · HDSLAVEOS-SP16 · CLAP · VST3 · AU · MACOS · WINDOWS</div>
+  <img class="shot" src="media/sp16/pro8-in-hdslaveos-sp16.png" alt="PRO8 running in hdslaveOS-SP16, Filter bank with the host knob strip">
+  <a class="dl" href="https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.1">DOWNLOAD PRO8 1.1.1 · SP-16 · MACOS · WINDOWS</a>
+  <p><b>PRO8 on the SP-16.</b> A stereo CLAP instrument for hdslaveOS-SP16 with the full calibrated engine: eight voices,
+     a four-pole resonant filter, 2&times; oversampling, the arpeggiator and the BBD chorus, delay and reverb, with all 100 factory
+     patches. Its 94 parameters sit in 18 banks of six that map straight to the SP-16's six encoders. External keyboards play up to
+     eight notes at once through the hdslaveOS-SP16 plug-in track MIDI routing. <a href="https://github.com/hdslave/PRO8-SP16/blob/main/sp16/README.md">SP-16 guide</a>.</p>
+  <p><b>New in 1.1.1.</b> An eight-note chord with filter LFO, chorus, delay and reverb uses 12.4&ndash;12.6% fewer instructions
+     per audio callback than 1.1.0 in Cortex-A9 emulation, with bit-identical audio. CPU headroom on a physical SP-16 has not
+     been measured yet.</p>
+  <div class="grid">
+    <div><img src="media/sp16/pro8-sp16-filter.png" alt="Filter bank"><div class="cap">FILTER · VELVET HORIZON</div></div>
+    <div><img src="media/sp16/pro8-sp16-osc-a.png" alt="Osc A bank"><div class="cap">OSC A · CHROME LEAD</div></div>
+    <div><img src="media/sp16/pro8-sp16-amp-env.png" alt="Amp Env bank"><div class="cap">AMP ENV · WARM CATHEDRAL</div></div>
+    <div><img src="media/sp16/pro8-sp16-lfo.png" alt="LFO bank"><div class="cap">LFO · GHOST STATION</div></div>
+    <div><img src="media/sp16/pro8-sp16-arp.png" alt="Arp bank"><div class="cap">ARP · PRISM ARP</div></div>
+    <div><img src="media/sp16/pro8-sp16-reverb.png" alt="Reverb bank"><div class="cap">REVERB · DEEP FIELD, REVERB SWITCHED ON</div></div>
+  </div>
+  <h2>DESKTOP</h2>
+  <img class="shot" src="media/pro8.png" alt="PRO8 desktop panel">
   <p><b>New in 1.1.0.</b> The SP-16 edition adds eight-voice track MIDI and 18 six-knob pages. Desktop editions reduce DSP work on active voices and bypassed effects, and stabilize low-rate audio rendering.</p>
   <p><b>Since 1.0.2: PRO8 for Windows.</b> Windows 10 / 11 (x64): VST3 + CLAP in one zip, the same engine, panel and presets as
      on the Mac; projects and preset banks move between the two. macOS 11+ (Apple Silicon and Intel): CLAP + VST3 + AU in
@@ -50,5 +70,6 @@
   <div class="demo"><b>PRISM ARP</b><span>arpeggio · arpeggiator as played, cutoff and resonance sweep, ping-pong delay</span><audio controls preload="none" src="media/audio/15_prism_arp.m4a"></audio></div>
   <div class="demo"><b>CLOCKWORK</b><span>arpeggio · arpeggiator up/down, cutoff and resonance sweep, BBD delay, plate</span><audio controls preload="none" src="media/audio/16_clockwork_arp.m4a"></audio></div>
   <div class="foot">DSP BY MTZVFILM · IG: <a href="https://instagram.com/mtzv_film">MTZV_FILM</a></div>
-  <div class="foot">FREE SOFTWARE · GPL-3.0 · INDEPENDENT PROJECT, NOT AFFILIATED WITH BEHRINGER / MUSIC TRIBE. BEHRINGER AND PRO-800 ARE TRADEMARKS OF THEIR RESPECTIVE OWNERS.</div>
+  <div class="foot">SP-16 PORT BY HDSLAVE · <a href="https://github.com/hdslave/PRO8-SP16">GITHUB.COM/HDSLAVE/PRO8-SP16</a></div>
+  <div class="foot">FREE SOFTWARE · GPL-3.0 · INDEPENDENT PROJECT, NOT AFFILIATED WITH BEHRINGER / MUSIC TRIBE, ALPHATHETA OR PIONEER DJ. BEHRINGER, PRO-800, TORAIZ AND SP-16 ARE TRADEMARKS OF THEIR RESPECTIVE OWNERS.</div>
 </main></body></html>
