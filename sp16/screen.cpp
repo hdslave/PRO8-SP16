@@ -150,10 +150,11 @@ void bankButton(Canvas& c, unsigned bank, bool selected)
     c.fill({r.x+1, r.y+1, r.w-2, r.h-3}, selected ? 0xffa62d25 : 0xff302f2e);
     c.fill({r.x+2, r.y+1, r.w-4, 1}, selected ? 0xffef6953 : 0xff585652);
     c.fill({r.x+2, r.y+r.h-4, r.w-4, 1}, selected ? 0xff74221b : 0xff212021);
-    // The lamp and the inverted keycap both identify the selected bank.
-    c.fill({r.x+4, r.y+6, 3, r.h-14}, selected ? 0xffffae8d : 0xff161617);
+    // The lamp sits above the legend, as the desktop panel's lamps sit above their switches, so even POLY-MOD keeps at
+    // least 4 clear pixels of keycap on each side. The lamp and the inverted keycap both identify the selected bank.
+    c.fill({r.x + r.w/2 - 9, r.y + 8, 18, 3}, selected ? 0xffffae8d : 0xff161617);
     const char* name = pages[bank].name;
-    legend(c, r.x + (r.w + 4 - legendWidth(name)) / 2, r.y + 1 + (r.h - 3 - panelType::legendHeight) / 2, name, ivory);
+    legend(c, r.x + (r.w - legendWidth(name)) / 2, r.y + 15, name, ivory);
 }
 
 void controlModule(Canvas& c, unsigned bank, unsigned i, uint32_t raw)

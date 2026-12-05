@@ -43,9 +43,10 @@ DSP by **mtzvfilm** · ig: [mtzv_film](https://instagram.com/mtzv_film) · SP-16
 | ![Arp bank](docs/media/sp16/pro8-sp16-arp.png) | ![Reverb bank](docs/media/sp16/pro8-sp16-reverb.png) |
 | **Arp:** pattern, octaves, clock rate, gate, tempo source and tempo | **Reverb:** plate, hall or cloud, with size, pre-delay, damping and mix (shown switched on) |
 
-The panel images were rendered by the 1.1.3 unit plug-in at the screen's native 780 × 285. The top image shows the
-1.1.3 Linux ARM64 build in the hdslaveOS-SP16 desktop preview, built from hdslaveOS-SP16 `0066b26` and set to the
-SP-16 Classic theme.
+The panel images were rendered by the unit plug-in from the main branch at the screen's native 780 × 285. They show
+each bank key's lamp above its label, a change made after 1.1.3; in 1.1.3 the lamp runs along the key's left edge.
+The top image shows a Linux ARM64 build of the same source in the hdslaveOS-SP16 desktop preview, built from
+hdslaveOS-SP16 `0066b26` and set to the SP-16 Classic theme.
 
 ### Install on the stick
 

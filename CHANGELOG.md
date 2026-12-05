@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+This changes only the SP-16 panel. The SP-16 and Linux ARM64 builds produce exactly the same audio as 1.1.3, and the
+desktop plug-ins are unchanged.
+
+- Each bank key's lamp sits above its label, centred, instead of along the key's left edge. In 1.1.3 the longest
+  labels, such as POLY-MOD and PRESSURE, ran up to the lamp. Now every label is centred on its key with at least
+  4 clear pixels on each side.
+
 ## 1.1.3 — 2026-12-04
 
 This regular release replaces 1.1.2. It changes only the SP-16 panel. The sound is the same as 1.1.2, and the

@@ -1,6 +1,6 @@
 # PRO8 for the TORAIZ SP-16
 
-![PRO8 1.1.3 on the SP-16: the Filter bank, rendered by the unit plug-in at the screen's native 780 × 285](../docs/media/sp16/pro8-sp16-filter.png)
+![PRO8 on the SP-16: the Filter bank, rendered by the unit plug-in at the screen's native 780 × 285](../docs/media/sp16/pro8-sp16-filter.png)
 
 PRO8 1.1.3 brings mtzvfilm's two-oscillator analog polysynth to the SP-16 as a stereo CLAP instrument for
 [hdslaveOS-SP16](https://github.com/hdslave/hdslaveOS-SP16). It runs the same calibrated engine as the desktop
@@ -25,9 +25,9 @@ Tap a bank to assign its six parameters to the six encoders. The host's knob str
 follows the active bank, and a knob turned on the unit updates the panel's display for that knob. Turn the big
 selector to step through the banks, and press it to return to **Play**.
 
-The red key marks the active bank. The line above the keys shows **PROGRAM**, the factory slot, then **BANK**, the
-active bank's number, then the patch name. The six red displays sit above the six encoders, in the same order.
-Bipolar controls such as **Env Amt** grow their meter left or right from the center.
+The red key with the lit lamp marks the active bank. The line above the keys shows **PROGRAM**, the factory slot,
+then **BANK**, the active bank's number, then the patch name. The six red displays sit above the six encoders, in
+the same order. Bipolar controls such as **Env Amt** grow their meter left or right from the center.
 
 | Group | Bank | Encoders 1–6 |
 | --- | --- | --- |
