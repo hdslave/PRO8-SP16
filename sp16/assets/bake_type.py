@@ -19,6 +19,8 @@ digital.save(stream)
 stream.seek(0)
 fonts = [
     ("legend", ImageFont.truetype(sys.argv[1], 17), "".join(map(chr, range(32, 96))), 4, 15, 1),
+    # One pixel smaller, for bank labels too wide to clear the key's lamp at the full size.
+    ("compact", ImageFont.truetype(sys.argv[1], 16), "".join(map(chr, range(32, 96))), 4, 14, 1),
     ("digit", ImageFont.truetype(stream, 27), "+-0123456789", 0, 27, 0),
 ]
 lines = ["// Barlow Condensed (2017 Barlow Project Authors) and DSEG (2017 keshikan), SIL OFL 1.1.",

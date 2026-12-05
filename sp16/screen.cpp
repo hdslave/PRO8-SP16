@@ -32,24 +32,28 @@ Rect control(unsigned i)
     return {14 + int(i) * 126, 182, 121, 93};
 }
 
-const panelType::Glyph& letter(char c)
+struct Type { const panelType::Glyph* glyphs; const uint8_t* mask; int height; };
+constexpr Type regular{panelType::legendGlyphs, panelType::legendMask, panelType::legendHeight};
+constexpr Type compact{panelType::compactGlyphs, panelType::compactMask, panelType::compactHeight};
+
+const panelType::Glyph& letter(const Type& type, char c)
 {
     const int upper = std::toupper(static_cast<unsigned char>(c));
-    return panelType::legendGlyphs[(upper >= 32 && upper < 96 ? upper : '?') - 32];
+    return type.glyphs[(upper >= 32 && upper < 96 ? upper : '?') - 32];
 }
 
-int legendWidth(const char* s)
+int legendWidth(const char* s, const Type& type = regular)
 {
     int width = 0;
-    for (; *s; ++s) width += letter(*s).advance;
+    for (; *s; ++s) width += letter(type, *s).advance;
     return width;
 }
 
-void legend(Canvas& c, int x, int y, const char* s, uint32_t color)
+void legend(Canvas& c, int x, int y, const char* s, uint32_t color, const Type& type = regular)
 {
     for (; *s; ++s) {
-        const auto& g = letter(*s);
-        c.mask({x, y, g.width, panelType::legendHeight}, panelType::legendMask + g.offset, color);
+        const auto& g = letter(type, *s);
+        c.mask({x, y, g.width, type.height}, type.mask + g.offset, color);
         x += g.advance;
     }
 }
@@ -150,11 +154,18 @@ void bankButton(Canvas& c, unsigned bank, bool selected)
     c.fill({r.x+1, r.y+1, r.w-2, r.h-3}, selected ? 0xffa62d25 : 0xff302f2e);
     c.fill({r.x+2, r.y+1, r.w-4, 1}, selected ? 0xffef6953 : 0xff585652);
     c.fill({r.x+2, r.y+r.h-4, r.w-4, 1}, selected ? 0xff74221b : 0xff212021);
-    // The lamp sits above the legend, as the desktop panel's lamps sit above their switches, so even POLY-MOD keeps at
-    // least 4 clear pixels of keycap on each side. The lamp and the inverted keycap both identify the selected bank.
-    c.fill({r.x + r.w/2 - 9, r.y + 8, 18, 3}, selected ? 0xffffae8d : 0xff161617);
+    // The lamp and the inverted keycap both identify the selected bank.
+    c.fill({r.x+4, r.y+6, 3, r.h-14}, selected ? 0xffffae8d : 0xff161617);
     const char* name = pages[bank].name;
-    legend(c, r.x + (r.w - legendWidth(name)) / 2, r.y + 15, name, ivory);
+    const int x = (r.w + 4 - legendWidth(name)) / 2, y = r.y + 1 + (r.h - 3 - panelType::legendHeight) / 2;
+    // A label that would start less than 6 pixels right of the lamp (FILT ENV, AMP ENV, LFO SEND, POLY-MOD, VIBRATO
+    // and PRESSURE) is drawn one pixel smaller and 2 pixels further right, which centres its letters between the lamp
+    // and the key's right edge. It keeps the baseline of the full-size labels.
+    constexpr int lampEnd = 7;
+    if (x - lampEnd >= 6)
+        legend(c, r.x + x, y, name, ivory);
+    else
+        legend(c, r.x + (r.w + 8 - legendWidth(name, compact)) / 2, y + 1, name, ivory, compact);
 }
 
 void controlModule(Canvas& c, unsigned bank, unsigned i, uint32_t raw)

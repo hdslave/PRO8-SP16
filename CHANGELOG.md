@@ -5,9 +5,10 @@
 This changes only the SP-16 panel. The SP-16 and Linux ARM64 builds produce exactly the same audio as 1.1.3, and the
 desktop plug-ins are unchanged.
 
-- Each bank key's lamp sits above its label, centred, instead of along the key's left edge. In 1.1.3 the longest
-  labels, such as POLY-MOD and PRESSURE, ran up to the lamp. Now every label is centred on its key with at least
-  4 clear pixels on each side.
+- The six bank labels that were too wide for their keys (FILT ENV, AMP ENV, LFO SEND, POLY-MOD, VIBRATO and
+  PRESSURE) are one pixel smaller and sit further right, centred between the key's lamp and its right edge. In 1.1.3
+  they came within 0 to 5 pixels of the lamp. Each now keeps at least 4 clear pixels from the lamp and from the
+  key's edge. The lamps and the other twelve keys are unchanged.
 
 ## 1.1.3 — 2026-12-04
 
