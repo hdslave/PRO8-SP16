@@ -13,7 +13,7 @@ plug-ins.
 
 DSP by **mtzvfilm** · ig: [mtzv_film](https://instagram.com/mtzv_film) · SP-16 port by **hdslave**
 
-### ⬇ [Download PRO8 1.1.3](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.3): SP-16 instrument · macOS universal CLAP, VST3 and AU · Windows x64 VST3 and CLAP
+### ⬇ [Download PRO8 1.1.4](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4): SP-16 instrument · macOS universal CLAP, VST3 and AU · Windows x64 VST3 and CLAP
 
 ## PRO8 on the SP-16
 
@@ -43,14 +43,13 @@ DSP by **mtzvfilm** · ig: [mtzv_film](https://instagram.com/mtzv_film) · SP-16
 | ![Arp bank](docs/media/sp16/pro8-sp16-arp.png) | ![Reverb bank](docs/media/sp16/pro8-sp16-reverb.png) |
 | **Arp:** pattern, octaves, clock rate, gate, tempo source and tempo | **Reverb:** plate, hall or cloud, with size, pre-delay, damping and mix (shown switched on) |
 
-The panel images were rendered by the unit plug-in from the main branch at the screen's native 780 × 285. They
-differ from 1.1.3 only in six bank labels, which are smaller and clear of their lamps (see the
-[changelog](CHANGELOG.md)). The top image shows a Linux ARM64 build of the same source in the hdslaveOS-SP16 desktop
-preview, built from hdslaveOS-SP16 `0066b26` and set to the SP-16 Classic theme.
+The panel images were rendered by the 1.1.4 unit plug-in at the screen's native 780 × 285. The top image shows the
+1.1.4 Linux ARM64 build in the hdslaveOS-SP16 desktop preview, built from hdslaveOS-SP16 `0066b26` and set to the
+SP-16 Classic theme.
 
 ### Install on the stick
 
-1. Download `PRO8-1.1.3-sp16.zip` from the [1.1.3 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.3).
+1. Download `PRO8-1.1.4-sp16.zip` from the [1.1.4 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4).
 2. Extract it at the root of the hdslaveOS-SP16 stick. It adds `Plugins/PRO8.clap` and its guide and licenses in
    `PluginDocs/PRO8-docs/`.
 3. Make a **PLUGIN** track, choose **PRO8** from **SELECT PLUGIN**, and select **OPEN UI**.
@@ -73,7 +72,7 @@ The macOS and Windows plug-ins are the original PRO8 desktop instrument. They ha
 panel, the 26-bank preset library and `.syx`, `.fxp` and `.fxb` import and export. This release builds them from
 the same engine source as the SP-16 edition.
 
-![PRO8 desktop panel](docs/media/pro8.png)
+![PRO8 1.1.4 desktop panel on macOS](docs/media/pro8.png)
 
 ### Sound demos
 
@@ -142,11 +141,11 @@ sings — not a generic "analog-style" synth.
 
 ### Installing
 
-Download `PRO8-1.1.3.pkg` from the [1.1.3 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.3). The installer is not signed
+Download `PRO8-1.1.4.pkg` from the [1.1.4 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4). The installer is not signed
 with an Apple developer certificate: right-click it → **Open** (or System Settings → Privacy & Security → **Open Anyway**).
 The plugins are installed to `/Library/Audio/Plug-Ins`; presets live in `~/Library/Application Support/PRO8/Banks`.
 
-**Windows 10 / 11 (x64):** download `PRO8-1.1.3-windows-x64.zip`, copy the folder `PRO8.vst3` to
+**Windows 10 / 11 (x64):** download `PRO8-1.1.4-windows-x64.zip`, copy the folder `PRO8.vst3` to
 `C:\Program Files\Common Files\VST3\` and `PRO8.clap` to `C:\Program Files\Common Files\CLAP\`. The panel needs the
 Microsoft Edge WebView2 Runtime (part of Windows 10 / 11). Presets live in `%APPDATA%\PRO8\Banks`; projects and
 presets move between macOS and Windows.
@@ -162,7 +161,7 @@ CLAP, VST3 and AU, through [clap-wrapper](https://github.com/free-audio/clap-wra
     git clone --branch v0.18.0 --depth 1 https://github.com/free-audio/clap-wrapper.git plugin/third_party/clap-wrapper
     cmake -S plugin -B plugin/build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build plugin/build          # installs to ~/Library/Audio/Plug-Ins
-    sh plugin/make_pkg.sh               # plugin/build/PRO8-1.1.3.pkg (CLAP + VST3 + AU)
+    sh plugin/make_pkg.sh               # plugin/build/PRO8-1.1.4.pkg (CLAP + VST3 + AU)
 
 #### Windows 10 / 11 (VST3 + CLAP)
 
@@ -172,7 +171,7 @@ Visual Studio 2022 with "Desktop development with C++", CMake and Git; the panel
     git clone --branch v0.18.0 --depth 1 https://github.com/free-audio/clap-wrapper.git plugin/third_party/clap-wrapper
     cmake -S plugin -B plugin/build -G "Visual Studio 17 2022" -A x64
     cmake --build plugin/build --config Release
-    powershell -ExecutionPolicy Bypass -File plugin/make_zip_win.ps1   # plugin/build/PRO8-1.1.3-windows-x64.zip
+    powershell -ExecutionPolicy Bypass -File plugin/make_zip_win.ps1   # plugin/build/PRO8-1.1.4-windows-x64.zip
 
 ## Layout
 

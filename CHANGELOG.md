@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.1.4 — 2026-12-04
 
-This changes only the SP-16 panel. The SP-16 and Linux ARM64 builds produce exactly the same audio as 1.1.3, and the
-desktop plug-ins are unchanged.
+This regular release replaces 1.1.3. It changes only the labels of six SP-16 bank keys. The sound is the same as
+1.1.3, and the desktop plug-ins differ from 1.1.3 only in their version number.
 
 - The six bank labels that were too wide for their keys (FILT ENV, AMP ENV, LFO SEND, POLY-MOD, VIBRATO and
   PRESSURE) are one pixel smaller and sit further right, centred between the key's lamp and its right edge. In 1.1.3

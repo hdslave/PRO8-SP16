@@ -2,7 +2,7 @@
 
 ![PRO8 on the SP-16: the Filter bank, rendered by the unit plug-in at the screen's native 780 × 285](../docs/media/sp16/pro8-sp16-filter.png)
 
-PRO8 1.1.3 brings mtzvfilm's two-oscillator analog polysynth to the SP-16 as a stereo CLAP instrument for
+PRO8 1.1.4 brings mtzvfilm's two-oscillator analog polysynth to the SP-16 as a stereo CLAP instrument for
 [hdslaveOS-SP16](https://github.com/hdslave/hdslaveOS-SP16). It runs the same calibrated engine as the desktop
 PRO8, with eight voices per instance, the four-pole resonant filter, 2× oversampling and the arpeggiator. The
 effects are the BBD chorus, a tape, BBD or ping-pong delay, and a plate, hall or cloud reverb. All 100 PRO8 factory
@@ -14,7 +14,7 @@ remote-control pages and the SP-16 screen extensions, versions 2 and 1.
 
 ## Install
 
-1. Download `PRO8-1.1.3-sp16.zip` from the [1.1.3 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.3).
+1. Download `PRO8-1.1.4-sp16.zip` from the [1.1.4 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4).
 2. Extract it at the root of the hdslaveOS-SP16 stick. It adds `Plugins/PRO8.clap` and this guide with the
    licenses in `PluginDocs/PRO8-docs/`.
 3. In hdslaveOS-SP16, make a **PLUGIN** track, choose **PRO8** from **SELECT PLUGIN**, then select **OPEN UI**.
@@ -117,17 +117,18 @@ each release.
   output low-pass corners stay at 1.1.1's. Without effects, the 100 factory patches differ from 1.1.1 by at most
   −73.6 dBFS, at the start of notes, because upstream now resets the pitch filters of a voice that starts from
   silence. The effects sound different where the [changelog](../CHANGELOG.md) says they do.
-- 1.1.3 changes only the panel. Its unit and Linux ARM64 builds match the 1.1.2 release builds bit for bit across all
-  100 factory patches, all 27 effects-mode combinations at 44.1, 48 and 96 kHz, sample-timed parameter sweeps,
-  resets, long releases, split callbacks, and a long eight-voice keyboard sequence with steals, retriggers and
-  envelope edits.
+- 1.1.4 changes only six bank labels. Its unit and Linux ARM64 builds match the 1.1.3 release builds bit for bit
+  across all 100 factory patches, all 27 effects-mode combinations at 44.1, 48 and 96 kHz, sample-timed parameter
+  sweeps, resets, long releases, split callbacks, and a long eight-voice keyboard sequence with steals, retriggers
+  and envelope edits.
 - An hdslaveOS-SP16 host test plays eight distinct pitches, independent releases, ninth-note stealing, sustain,
-  pitch bend and panic through the Linux ARM64 build. Its capture matches 1.1.1 and 1.1.2 byte for byte.
+  pitch bend and panic through the Linux ARM64 build. Its capture matches 1.1.1, 1.1.2 and 1.1.3 byte for byte.
 - The panel's 18 bank keys and all 108 encoder assignments are checked against the plug-in's remote-control pages.
-  Every key's four corners select that key, and taps on the preset line or between keys select nothing. Each partial
-  redraw matches a full redraw, at the native size and scaled.
+  Every key's four corners select that key, and taps on the preset line or between keys select nothing. Every key's
+  label keeps at least 4 clear pixels from its lamp and from the key's edge. Each partial redraw matches a full
+  redraw, at the native size and scaled.
 - In the hdslaveOS-SP16 desktop preview (`0066b26`), the Linux ARM64 build loads on a PLUGIN track, loads a factory
-  preset, opens its panel and drives the host's knob strip. Its program and bank readouts follow each bank key.
+  preset, opens its panel, shows the selected bank in its readout and drives the host's knob strip.
 
 The unit plug-in was tested under emulation, and the Linux ARM64 build through the hdslaveOS-SP16 host test. CPU
 headroom on a physical SP-16 has not been measured for this release.
@@ -162,10 +163,10 @@ For the native DSP regression tests, configure the preview build with `-DBUILD_T
 `ctest --test-dir build/sp16-preview --output-on-failure`.
 
 To package the unit binary for the stick, run
-`sp16/package.sh build/sp16-unit/PRO8.clap build/PRO8-1.1.3-sp16.zip`.
+`sp16/package.sh build/sp16-unit/PRO8.clap build/PRO8-1.1.4-sp16.zip`.
 
-The release also includes two preview packages. `PRO8-1.1.3-sp16-linux-arm64-preview.zip` runs in the
-hdslaveOS-SP16 desktop preview. `PRO8-1.1.3-sp16-macos-preview.zip` runs in the SDK's SP-16 screen host on a Mac.
+The release also includes two preview packages. `PRO8-1.1.4-sp16-linux-arm64-preview.zip` runs in the
+hdslaveOS-SP16 desktop preview. `PRO8-1.1.4-sp16-macos-preview.zip` runs in the SDK's SP-16 screen host on a Mac.
 To use PRO8 in a Mac DAW, install the desktop edition.
 
 ## License
