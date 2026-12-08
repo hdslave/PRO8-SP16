@@ -1,13 +1,13 @@
 # PRO8 for SP-16
 
-**An eight-voice analog polysynth for the TORAIZ SP-16 running hdslaveOS-SP16, with desktop editions for macOS and
+**An eight-voice analog polysynth for the TORAIZ SP-16 running DriftOS, with desktop editions for macOS and
 Windows (CLAP, VST3, AU).**
 
-![PRO8 running in hdslaveOS-SP16 with the SP-16 Classic theme: the Filter bank on the CLOUD CHOIR patch, with the host's knob strip below](docs/media/sp16/pro8-in-hdslaveos-sp16.png)
+![PRO8 running in DriftOS with the SP-16 Classic theme: the Filter bank on the CLOUD CHOIR patch, with the host's knob strip below](docs/media/sp16/pro8-in-hdslaveos-sp16.png)
 
 PRO8 is mtzvfilm's circuit-level emulation of the Behringer PRO-800, an eight-voice polysynth descended from the
 Prophet-600. This fork ports it to the SP-16 as a stereo CLAP instrument for
-[hdslaveOS-SP16](https://github.com/hdslave/hdslaveOS-SP16). The port uses the same calibrated engine and has a new
+[DriftOS](https://github.com/hdslave/DriftOS). The port uses the same calibrated engine and has a new
 touchscreen panel in which every bank maps directly to the SP-16's six encoders. It also includes the desktop
 plug-ins.
 
@@ -26,7 +26,7 @@ DSP by **mtzvfilm** · ig: [mtzv_film](https://instagram.com/mtzv_film) · SP-16
 - **The factory bank.** All 100 PRO8 factory patches are available from the track's **PRESETS** menu, and your own
   patches save to the shared preset library. Projects store the sound through CLAP state.
 - **Polyphonic MIDI from an external keyboard.** You can play up to eight notes at once, each with its own
-  velocity and release. Sustain and pitch bend also work. This needs the hdslaveOS-SP16 plug-in track MIDI routing,
+  velocity and release. Sustain and pitch bend also work. This needs the plug-in track MIDI routing in DriftOS 0.0.4-alpha or later,
   as described in the [SP-16 guide](sp16/README.md#play-from-an-external-midi-keyboard).
 - **Tuned for the Cortex-A9.** Every SP-16 optimization was checked sample for sample against an unoptimized
   build. The one exception, a denormal flush every 64 frames, changes release tails only more than 600 dB below full
@@ -44,13 +44,13 @@ DSP by **mtzvfilm** · ig: [mtzv_film](https://instagram.com/mtzv_film) · SP-16
 | **Arp:** pattern, octaves, clock rate, gate, tempo source and tempo | **Reverb:** plate, hall or cloud, with size, pre-delay, damping and mix (shown switched on) |
 
 The panel images were rendered by the 1.1.4 unit plug-in at the screen's native 780 × 285. The top image shows the
-1.1.4 Linux ARM64 build in the hdslaveOS-SP16 desktop preview, built from hdslaveOS-SP16 `0066b26` and set to the
+1.1.4 Linux ARM64 build in the DriftOS desktop preview, built from DriftOS `0066b26` and set to the
 SP-16 Classic theme.
 
 ### Install on the stick
 
 1. Download `PRO8-1.1.4-sp16.zip` from the [1.1.4 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4).
-2. Extract it at the root of the hdslaveOS-SP16 stick. It adds `Plugins/PRO8.clap` and its guide and licenses in
+2. Extract it at the root of the DriftOS stick. It adds `Plugins/PRO8.clap` and its guide and licenses in
    `PluginDocs/PRO8-docs/`.
 3. Make a **PLUGIN** track, choose **PRO8** from **SELECT PLUGIN**, and select **OPEN UI**.
 
@@ -62,7 +62,7 @@ describes how to build the plug-in from source.
 The unit plug-in passes all 43 sp16plugins conformance checks under Cortex-A9 emulation. Its engine and effects
 match upstream PRO8 1.0.4's desktop output to within float rounding, except that the SP-16 build keeps 1.1.1's
 output low-pass corners. Without effects, the 100 factory patches differ from 1.1.1 by at most −73.6 dBFS, at the
-start of notes; the effect changes are listed in the [changelog](CHANGELOG.md). The hdslaveOS-SP16 host test
+start of notes; the effect changes are listed in the [changelog](CHANGELOG.md). The DriftOS host test
 verifies eight-note polyphony, voice stealing, sustain, pitch bend and panic, and its capture matches 1.1.1 byte for
 byte. CPU headroom on a physical SP-16 has not been measured for this release.
 
