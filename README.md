@@ -50,8 +50,8 @@ SP-16 Classic theme.
 ### Install on the stick
 
 1. Download `PRO8-1.1.4-sp16.zip` from the [1.1.4 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4).
-2. Extract it at the root of the DriftOS stick. It adds `Plugins/PRO8.clap` and its guide and licenses in
-   `PluginDocs/PRO8-docs/`.
+2. Unzip it on your computer and copy `PRO8.clap` from it into the `Plugins` folder at the root of the DriftOS stick.
+   Copy that file, not the whole `Plugins` folder: on a Mac, **Replace** would delete your other plug-ins.
 3. Make a **PLUGIN** track, choose **PRO8** from **SELECT PLUGIN**, and select **OPEN UI**.
 
 The [SP-16 guide](sp16/README.md) lists all 18 banks and their encoders, explains keyboard setup and presets, and

@@ -14,9 +14,12 @@ remote-control pages and the SP-16 screen extensions, versions 2 and 1.
 
 ## Install
 
-1. Download `PRO8-1.1.4-sp16.zip` from the [1.1.4 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4).
-2. Extract it at the root of the DriftOS stick. It adds `Plugins/PRO8.clap` and this guide with the
-   licenses in `PluginDocs/PRO8-docs/`.
+1. Download the SP-16 ZIP from the [latest release](https://github.com/hdslave/PRO8-SP16/releases/latest) and unzip it on
+   your computer.
+2. On the USB stick you start DriftOS from, open the `Plugins` folder (make it at the root of the stick if there is
+   none) and drag `PRO8.clap` and the `PRO8` folder into it. If the computer asks, replace the older copies of these two.
+   This guide and the licenses are in `PRO8/docs/`. In the 1.1.4 ZIP and earlier ones, `PRO8.clap` is inside a `Plugins`
+   folder: copy only that file, because on a Mac **Replace** would delete your other plug-ins.
 3. In DriftOS, make a **PLUGIN** track, choose **PRO8** from **SELECT PLUGIN**, then select **OPEN UI**.
 
 ## Play and edit
@@ -162,7 +165,7 @@ For the native DSP regression tests, configure the preview build with `-DBUILD_T
 `ctest --test-dir build/sp16-preview --output-on-failure`.
 
 To package the unit binary for the stick, run
-`sp16/package.sh build/sp16-unit/PRO8.clap build/PRO8-1.1.4-sp16.zip`.
+`sp16/package.sh /path/to/sp16plugins build/sp16-unit/PRO8.clap build/PRO8-1.1.4-SP-16.zip`.
 
 The release also includes two preview packages. `PRO8-1.1.4-sp16-linux-arm64-preview.zip` runs in the
 DriftOS desktop preview. `PRO8-1.1.4-sp16-macos-preview.zip` runs in the SDK's SP-16 screen host on a Mac.
