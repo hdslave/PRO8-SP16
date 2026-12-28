@@ -24,7 +24,7 @@ reverb. All 100 factory patches follow the voice count you choose. The [SP-16 gu
 covers priority, unison, MIDI, old projects and installation.
 
 **Upgrading from PRO8** — Back up your projects and move `PRO8.clap` off the stick before installing
-PRO1. They share a CLAP ID. PRO1 reads older projects, but PRO8 cannot read new PRO1 saves.
+PRO1. This SP-16 build uses `com.hdslave.pro1`. Use DriftOS with project ID migration to open older projects.
 Hardware testing is pending.
 
 DSP by **mtzvfilm** · [mtzv_film](https://instagram.com/mtzv_film) · SP-16 port by **hdslave**

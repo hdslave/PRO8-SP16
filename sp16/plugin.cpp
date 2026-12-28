@@ -30,7 +30,7 @@ namespace pro8sp16 {
 namespace {
 
 // Keep the discovery ID so DriftOS can reopen existing projects.
-constexpr char pluginId[] = "com.hdslave.pro8-sp16";
+constexpr char pluginId[] = "com.hdslave.pro1";
 const char* const features[] = {
     CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr
 };
@@ -1048,7 +1048,7 @@ struct Provider {
 };
 
 const clap_preset_discovery_provider_descriptor_t providerDesc{
-    CLAP_VERSION, "com.hdslave.pro8-sp16.factory", "PRO1 Factory Bank A", "mtzvfilm"
+    CLAP_VERSION, "com.hdslave.pro1.factory", "PRO1 Factory Bank A", "mtzvfilm"
 };
 
 const clap_preset_discovery_factory_t presetFactory{

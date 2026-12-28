@@ -8,8 +8,8 @@ banks from PRO8. The arpeggiator, chorus, delay, reverb and 100 factory patches 
 
 1. Unzip the PRO1 SP-16 package on your computer. Back up your existing plug-in and projects.
 2. Move the old `PRO8.clap` off the stick. Copy `PRO1.clap` and the `PRO1` folder into the existing
-   `Plugins` folder at the root of the stick. Both binaries share a CLAP ID for project recall.
-   Installing both can make the host pick the wrong one.
+   `Plugins` folder at the root of the stick. Use DriftOS with project ID migration to
+   open older projects. Back up standalone user presets before upgrading.
 3. In DriftOS, make a **PLUGIN** track, choose **PRO1** from **SELECT PLUGIN** and select **OPEN UI**.
 
 ## Voice and tone
@@ -112,6 +112,8 @@ cmake -S sp16 -B build/sp16-preview -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSP16PLUGINS_SDK=/path/to/sp16plugins
 cmake --build build/sp16-preview
 ```
+
+DriftOS identifies `PRO1.clap` as `com.hdslave.pro1`. Use a DriftOS build with project ID migration when opening older projects.
 
 Use the SDK's unit toolchain image for the 32-bit ARM build. In that container, mount this source tree at `/work`
 and the SDK checkout at `/sdk`. Then run these commands from `/work`.

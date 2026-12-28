@@ -35,7 +35,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(PRO1 PRIVATE -Wall -Wextra -ffp-contract=off -fno-math-errno)
 endif()
 if(APPLE)
-    set_target_properties(PRO1 PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER "com.hdslave.pro1-sp16")
+    set_target_properties(PRO1 PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER "com.hdslave.pro1")
 endif()
 
 option(BUILD_TESTING "Build the SP-16 DSP regression tests" OFF)
