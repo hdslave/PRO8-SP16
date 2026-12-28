@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0 — PRO1 for SP-16 — 2026-12-27
+
+- Start with one voice. Use **Voice → Voices** for up to four at the host sample rate.
+  The SP-16 build drops the eight-voice and oversampling modes. Desktop PRO8 is unchanged.
+- Add legato and retriggering with last, low and high priority, a triangle sub and a resonant
+  high-pass. Keep the 18-bank layout, existing parameter IDs and all 100 factory patches.
+- Recall PRO8 SP-16 projects through the same CLAP ID. Older polyphonic states use four voices.
+  New saves include the selected voice count and tone controls.
+- Spread modulation work across ARM callbacks and reduce repeated work on voices, parameter
+  events and delay lines. Use smaller envelope batches and process four samples at a time at unity gain.
+- Back up older projects before saving. PRO8 cannot read PRO1 states. Keep only one of the two
+  plug-ins installed at a time because they share a CLAP ID.
+
 ## 1.1.4 — 2026-12-04
 
 This regular release replaces 1.1.3. It changes only the labels of six SP-16 bank keys. The sound is the same as

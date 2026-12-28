@@ -23,10 +23,11 @@ enum Param : uint32_t {
     TempoSync, Tempo, ChorusOn, ChorusMode, ChorusRate, ChorusDepth, ChorusMix,
     DelayOn, DelayType, DelaySync, DelayTime, DelayDivision, DelayFeedback, DelayTone, DelayMix,
     ReverbOn, ReverbType, ReverbSize, ReverbPre, ReverbDamp, ReverbMix, ReverbShimmer, ArpGate,
+    Voices, Sub, HpCutoff, HpResonance,
     ParamCount
 };
 
-enum class Storage { Patch16, Patch8, PatchBit, Fx16, FxChoice, Setting };
+enum class Storage { Patch16, Patch8, PatchBit, Fx16, FxChoice, Setting, Tone };
 enum class Units { Percent, Bipolar, Choice, Hertz, Bpm, Decibels, Semitones };
 
 struct Parameter {

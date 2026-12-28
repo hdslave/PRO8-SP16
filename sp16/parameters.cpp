@@ -20,8 +20,8 @@ const char* const lfoRanges[] = {"Slow", "Fast"};
 const char* const lfoDivs[] = {"4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8 D", "1/8", "1/8 T", "1/16", "1/16 T", "1/32"};
 const char* const glideModes[] = {"Time", "Rate"};
 const char* const tempoSources[] = {"Internal", "Host"};
-const char* const voices[] = {"Poly", "Mono", "Poly Uni"};
-const char* const stacks[] = {"2", "4", "6", "8"};
+const char* const voices[] = {"Auto", "Last R", "Poly Uni", "Last", "Low", "High", "Low R", "High R"};
+const char* const stacks[] = {"2", "4"};
 const char* const wheel[] = {"LFO", "Vib"};
 const char* const bend[] = {"Off", "VCO", "VCF"};
 const char* const arpModes[] = {"Patch", "Off", "Up", "Down", "Up/Down", "Up>Down", "Random", "Played"};
@@ -115,7 +115,7 @@ const std::array<Parameter, ParamCount> parameters {{
     continuous("Master Tune", "Master Tune", "Voice", 0, S::Setting, U::Hertz, 415, 465, 32768),
     choice("Voice Mode", "Voice Mode", "Voice", 0, voices, S::Setting),
     choice("Unison", "Unison", "Voice", 71, onOff),
-    choice("Unison Voices", "Stack", "Voice", 0, stacks, S::Setting, 3),
+    choice("Unison Voices", "Stack", "Voice", 0, stacks, S::Setting, 1),
 
     continuous("Amp Velocity", "Velocity", "Expression", 51),
     continuous("Vibrato Rate", "Vib Rate", "Expression", 78),
@@ -153,15 +153,19 @@ const std::array<Parameter, ParamCount> parameters {{
     continuous("Reverb Mix", "Mix", "Reverb", 18, S::Fx16),
     continuous("Reverb Shimmer", "Shimmer", "Reverb", 19, S::Fx16),
     continuous("Arp Gate", "Gate", "Arp", 0, S::Setting, U::Percent, 5, 95, 32768),
+    {"Voices", "Voices", "Voice", S::Setting, 0, 1, 4, 1, U::Choice, nullptr},
+    continuous("Sub Level", "Sub", "Mixer", 0, S::Tone),
+    continuous("High-pass Cutoff", "HP Cutoff", "Filter", 0, S::Tone),
+    continuous("High-pass Resonance", "HP Res", "Filter", 0, S::Tone),
 }};
 
 const std::array<Page, PageCount> pages {{
     {"Play", "Sound", {Cutoff, Resonance, EnvAmount, Noise, Detune, Level}},
     {"Osc A", "Sound", {PitchA, TuneModeA, WidthA, SawA, TriangleA, PulseA}},
     {"Osc B", "Sound", {PitchB, TuneModeB, WidthB, SawB, TriangleB, PulseB}},
-    {"Mixer", "Sound", {MixA, MixB, Noise, FineB, Sync, Level}},
-    {"Filter", "Sound", {Cutoff, Resonance, EnvAmount, Keytrack, FilterVelocity, PressureFilter}},
-    {"Voice", "Shape", {Vintage, Spread, Tune, VoiceMode, Unison, UnisonCount}},
+    {"Mixer", "Sound", {MixA, MixB, Noise, FineB, Sync, Sub}},
+    {"Filter", "Sound", {Cutoff, Resonance, EnvAmount, Keytrack, HpCutoff, HpResonance}},
+    {"Voice", "Shape", {Vintage, Spread, Tune, Voices, Unison, UnisonCount}},
     {"Filt Env", "Shape", {FilterAttack, FilterDecay, FilterSustain, FilterRelease, FilterShape, FilterSpeed}},
     {"Amp Env", "Shape", {AmpAttack, AmpDecay, AmpSustain, AmpRelease, AmpShape, AmpSpeed}},
     {"LFO", "Motion", {LfoRate, LfoShape, LfoRange, LfoAmount, LfoDelay, LfoSync}},
@@ -169,7 +173,7 @@ const std::array<Page, PageCount> pages {{
     {"Poly-Mod", "Motion", {PolyEnv, PolyOsc, PolyPitch, PolyFilter, Glide, GlideMode}},
     {"Arp", "Motion", {ArpMode, ArpOctaves, ArpDivision, ArpGate, TempoSync, Tempo}},
     {"Vibrato", "Performance", {VibratoRate, VibratoDepth, WheelTarget, LfoDelay, BendTarget, BendRange}},
-    {"Pressure", "Performance", {PressureFilter, PressureLfo, AmpVelocity, FilterVelocity, EnvAmount, LfoAmount}},
+    {"Pressure", "Performance", {PressureFilter, PressureLfo, AmpVelocity, FilterVelocity, EnvAmount, VoiceMode}},
     {"Chorus", "Play & FX", {ChorusOn, ChorusMode, ChorusRate, ChorusDepth, ChorusMix, DelayMix}},
     {"Delay", "Play & FX", {DelayOn, DelayType, DelaySync, DelayTime, DelayDivision, DelayFeedback}},
     {"Reverb", "Play & FX", {ReverbOn, ReverbType, ReverbSize, ReverbPre, ReverbDamp, ReverbMix}},
@@ -193,12 +197,20 @@ const char* unit(Units units)
 uint32_t Parameter::raw(double input) const
 {
     const double clamped = std::clamp(input, double(min), double(max));
-    return units == U::Choice ? std::lround(clamped) : std::llround((clamped - min) * MaxRaw / (max - min));
+    // The result is nonnegative and bounded. Compare the fraction rather
+    // than adding 0.5, which can round a value just below a half up twice.
+    const double scaled = units == U::Choice ? clamped : (clamped - min) * MaxRaw / (max - min);
+    const auto integer = static_cast<uint32_t>(scaled);
+    return integer + (scaled - integer >= 0.5);
 }
 
 int Parameter::dspValue(uint32_t raw) const
 {
-    return units == U::Choice ? int(raw) : std::lround(double(raw) / DspToRaw);
+    if (units == U::Choice) return int(raw);
+    // raw = high * 65537 + low - high. The divisor is odd, so no ties.
+    const int high = int(raw >> 16);
+    const int remainder = int(raw & 65535) - high;
+    return high + (remainder > 32768) - (remainder < -32768);
 }
 
 double Parameter::value(uint32_t raw) const
@@ -210,7 +222,9 @@ bool Parameter::format(uint32_t raw, char* buffer, uint32_t size) const
 {
     if (!buffer || size == 0)
         return false;
-    if (units == U::Choice)
+    if (units == U::Choice && !choices)
+        std::snprintf(buffer, size, "%u", unsigned(raw));
+    else if (units == U::Choice)
         std::snprintf(buffer, size, "%s", choices[raw]);
     else {
         const int rounded = std::lround(value(raw));
@@ -234,6 +248,7 @@ Values settingsFor(const PatchBytes& patch, const FxValues& fx)
         case S::PatchBit: v = (patch[66] & p.index) != 0; break;
         case S::Fx16: v = fx[p.index]; break;
         case S::FxChoice: v = (fx[p.index] * (p.max + 1)) >> 16; break;
+        case S::Tone:
         case S::Setting: v = static_cast<uint16_t>(p.initial); break;
         }
         values[id] = p.units == U::Choice ? uint32_t(v) : uint32_t(v) * DspToRaw;

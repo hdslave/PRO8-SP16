@@ -15,6 +15,10 @@ struct Patch {
     double pm_env = 32768, pm_oscb = 0, lfo_freq = 32768, lfo_amt = 0, glide = 0, amp_vel = 0, filt_vel = 0;
     double mod_delay = 0, vib_speed = 32768, vib_amt = 0, detune = 0, noise = 0, vca_at = 0, vcf_at = 0, lfo_at = 0;
     double pitch_range = 0x6000;
+#ifdef PRO8_SP16
+    // PRO1 controls live in CLAP state, outside the original bank's byte layout.
+    double sub = 0, hp_cutoff = 0, hp_res = 0;
+#endif
     // stepped
     uint8_t saw_a = 1, tri_a = 0, sqr_a = 0, saw_b = 0, tri_b = 0, sqr_b = 0, sync = 0, pm_freq = 0, pm_filt = 0;
     uint8_t lfo_shape = 1, lfo_range = 1, lfo_target = 0, keytrk = 0, fe_shape = 0, fe_speed = 1, ae_shape = 0;
@@ -31,7 +35,10 @@ struct Patch {
         &Patch::ae_d, &Patch::ae_s, &Patch::ae_r, &Patch::pm_env, &Patch::pm_oscb,
         &Patch::lfo_freq, &Patch::lfo_amt, &Patch::glide, &Patch::amp_vel, &Patch::filt_vel,
         &Patch::mod_delay, &Patch::vib_speed, &Patch::vib_amt, &Patch::detune, &Patch::noise,
-        &Patch::vca_at, &Patch::vcf_at, &Patch::lfo_at, &Patch::pitch_range
+        &Patch::vca_at, &Patch::vcf_at, &Patch::lfo_at, &Patch::pitch_range,
+#ifdef PRO8_SP16
+        &Patch::sub, &Patch::hp_cutoff, &Patch::hp_res
+#endif
     };
     template <class F> void each_cont(F f) {
         for (auto field : continuousFields) f(this->*field);

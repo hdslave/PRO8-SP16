@@ -151,17 +151,21 @@ inline double sin_phase(double x)
 }
 
 inline double cos(double x) { return p800math::sin(x + pi * 0.5); }
-// Both filter pole angles are bounded by their sample-rate clamps to [0, pi/2).
-inline double tan_positive(double angle)
+// Evaluate only on [0, pi/4]. The caller folds larger pole angles.
+inline double tan_reduced(double r, bool reciprocal)
 {
-    const bool reciprocal = angle > pi * 0.25;
-    const double r = reciprocal ? pi * 0.5 - angle : angle;
     const double s = r * r;
     const double sine = r * (1 + s * (-1.0 / 6 + s * (1.0 / 120 + s * (-1.0 / 5040 +
         s * (1.0 / 362880 + s * (-1.0 / 39916800 + s * (1.0 / 6227020800)))))));
     const double cosine = 1 + s * (-1.0 / 2 + s * (1.0 / 24 + s * (-1.0 / 720 +
         s * (1.0 / 40320 + s * (-1.0 / 3628800 + s * (1.0 / 479001600))))));
     return reciprocal ? cosine / sine : sine / cosine;
+}
+
+inline double tan_positive(double angle)
+{
+    const bool reciprocal = angle > pi * 0.25;
+    return tan_reduced(reciprocal ? pi * 0.5 - angle : angle, reciprocal);
 }
 
 inline double tan(double x)

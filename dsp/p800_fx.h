@@ -62,6 +62,14 @@ struct Line {   // circular delay line with cubic (Hermite) fractional read
 #endif
         const double f = p - i;
         double y0, y1, y2, y3;
+#ifdef PRO8_SP16
+        // Before the first wrap all initialized samples are in [0,w).
+        // A window straddling either boundary still needs the checked reads.
+        if (!full && i + 2 < 0) return 0.0;
+        if (!full && i >= 1 && i + 2 < w) {
+            y0 = b[i - 1]; y1 = b[i]; y2 = b[i + 1]; y3 = b[i + 2];
+        } else
+#endif
         if (full) { y0 = b[(i - 1) & m]; y1 = b[i & m]; y2 = b[(i + 1) & m]; y3 = b[(i + 2) & m]; }
         else { y0 = read(i - 1); y1 = read(i); y2 = read(i + 1); y3 = read(i + 2); }
         double c1 = 0.5 * (y2 - y0), c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3, c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
@@ -75,10 +83,28 @@ struct Line {   // circular delay line with cubic (Hermite) fractional read
     }
 };
 struct Allpass {
+#ifdef PRO8_SP16
+    // A fixed integral delay can replace the expired sample in its own slot.
+    // Clearing is constant-time, including when a reverb type changes live.
+    std::vector<float> ring;
+    unsigned pos = 0;
+    bool full = false;
+    double g = 0.6;
+    void init(int n, double gg) { ring.resize(std::max(1, n)); g = gg; clear(); }
+    void clear() { pos = 0; full = false; }
+    double operator()(double x) {
+        const double v = full ? ring[pos] : 0.0;
+        const double u = x + g * v;
+        ring[pos] = float(u);
+        if (++pos == ring.size()) { pos = 0; full = true; }
+        return v - g * u;
+    }
+#else
     Line l; int d = 1; double g = 0.6;
     void init(int n, double gg) { l.init(n + 4); d = std::max(1, n); g = gg; }
     void clear() { l.clear(); }
     double operator()(double x) { double v = l.at(d); double u = x + g * v; l.push(u); return v - g * u; }
+#endif
 };
 
 class FX {

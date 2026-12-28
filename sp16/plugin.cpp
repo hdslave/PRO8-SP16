@@ -13,6 +13,9 @@
 #include <clap/ext/state.h>
 #include <clap/factory/preset-discovery.h>
 
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -26,13 +29,14 @@
 namespace pro8sp16 {
 namespace {
 
+// Keep the discovery ID so DriftOS can reopen existing projects.
 constexpr char pluginId[] = "com.hdslave.pro8-sp16";
 const char* const features[] = {
     CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr
 };
 const clap_plugin_descriptor_t descriptor{
-    CLAP_VERSION, pluginId, "PRO8", "mtzvfilm / hdslave", "https://github.com/hdslave/PRO8-SP16",
-    "", "", PRO8_SP16_VERSION, "Eight-voice analog polysynth for the SP-16", features
+    CLAP_VERSION, pluginId, "PRO1", "mtzvfilm / hdslave", "https://github.com/hdslave/PRO8-SP16",
+    "", "", PRO8_SP16_VERSION, "Mono synth with up to four voices for the SP-16", features
 };
 
 struct FactoryPatch {
@@ -54,7 +58,28 @@ const FxValues initFx = [] {
     std::copy_n(p800fx::FX_DEFAULT, fx.size(), fx.begin());
     return fx;
 }();
-const Values defaults = settingsFor(initPatch, initFx);
+const Values defaults = [] {
+    // A dry two-oscillator lead. Preserve the original bank and use the
+    // ordinary editable parameters for the first sound, including the sub.
+    auto init = settingsFor(initPatch, initFx);
+    const auto set = [&](Param id, double value) { init[id] = parameters[id].raw(value); };
+    set(PulseB, 1);
+    set(MixB, 33);
+    set(FineB, 12);
+    set(Sub, 28);
+    set(Cutoff, 38);
+    set(Resonance, 26);
+    set(EnvAmount, 21);
+    set(Keytrack, 1);
+    set(FilterSpeed, 0);
+    set(FilterDecay, 61);
+    set(FilterSustain, 17);
+    set(FilterRelease, 41);
+    set(AmpSpeed, 0);
+    set(AmpRelease, 39);
+    set(BendRange, 2);
+    return init;
+}();
 
 struct Snapshot {
     Values values;
@@ -112,6 +137,19 @@ struct HeldNote {
     bool end = false;
 };
 
+#if defined(__ARM_NEON)
+// Clip the magnitude bits at unity. Integer operations leave subnormals
+// and signed zero intact even on ARMv7 NEON, which flushes float lanes.
+static inline float32x4_t clipUnity(const float* input) {
+    const auto bits = vreinterpretq_u32_f32(vld1q_f32(input));
+    const auto sign = vdupq_n_u32(0x80000000u);
+    const auto magnitude = vbicq_u32(bits, sign);
+    const auto clipped = vminq_u32(magnitude, vdupq_n_u32(0x3f800000u));
+    const auto keep = vorrq_u32(sign, vcgtq_u32(magnitude, vdupq_n_u32(0x7f800000u)));
+    return vreinterpretq_f32_u32(vbslq_u32(keep, bits, clipped));
+}
+#endif
+
 struct Plugin {
     explicit Plugin(const clap_host_t* owner) : host(owner)
     {
@@ -148,7 +186,11 @@ struct Plugin {
     bool haveTempo = false;
     uint16_t heldCount = 0;
     uint16_t noteCount = 0;
-    uint8_t voiceMode = 0;
+    uint16_t noteExtent = 0; // One past the last occupied CLAP slot, including pending NOTE_ENDs.
+    std::array<uint8_t, 128> keyOrder{};
+    std::array<uint8_t, 128> keyVelocity{};
+    size_t orderedKeys = 0;
+    bool pedal = false;
 
     void redraw() const
     {
@@ -174,6 +216,9 @@ struct Plugin {
     {
         p800::Patch parsed;
         parsed.parse(patch.data(), patch.size());
+        parsed.sub = parameters[Sub].dspValue(values[Sub]);
+        parsed.hp_cutoff = parameters[HpCutoff].dspValue(values[HpCutoff]);
+        parsed.hp_res = parameters[HpResonance].dspValue(values[HpResonance]);
         if (parsed.unison && std::all_of(std::begin(parsed.unison_pattern), std::end(parsed.unison_pattern),
                                          [](uint8_t v) { return v == 0xff; }))
             std::fill(std::begin(parsed.unison_pattern), std::end(parsed.unison_pattern), 0);
@@ -195,14 +240,34 @@ struct Plugin {
         sleeping = false;
     }
 
-    void replayHeldKeys()
+    void forgetKey(int key)
     {
-        engine.all_notes_off();
-        std::array<bool, 128> retriggered{};
-        for (const auto& note : notes) {
-            if (!note.used || !note.down || retriggered[note.address.key]) continue;
-            retriggered[note.address.key] = true;
-            engine.note_on(note.address.key, velocityOf(note.address));
+        const auto end = keyOrder.begin() + orderedKeys;
+        const auto pos = std::find(keyOrder.begin(), end, key);
+        if (pos == end) return;
+        std::move(pos + 1, end, pos);
+        --orderedKeys;
+    }
+
+    void configureVoices(bool replay)
+    {
+        using p800::Priority;
+        const auto mode = values[VoiceMode];
+        engine.set_voices(values[Voices]);
+        engine.set_unison_voices(2 * (values[UnisonCount] + 1));
+        engine.set_poly_unison(mode == 2);
+        engine.set_mono(mode == 1 || mode >= 3);
+        engine.set_priority(mode == 4 || mode == 6 ? Priority::Low :
+                            mode == 5 || mode == 7 ? Priority::High : Priority::Last,
+                            mode == 1 || mode >= 6);
+        if (!replay) return;
+        // A reused CLAP note slot may be older than a note still held.
+        // Preserve physical key order when changing the voice budget live.
+        engine.choke(-1);
+        if (pedal) engine.midi(0xb0, 64, 127);
+        for (size_t i = 0; i < orderedKeys; ++i) {
+            const int key = keyOrder[i];
+            engine.note_on(key, keyVelocity[key]);
         }
     }
 
@@ -233,16 +298,10 @@ struct Plugin {
         case Tune:
             engine.set_master_tune(1200.0 * std::log2(parameters[Tune].value(values[Tune]) / 440.0));
             break;
+        case Voices:
         case VoiceMode:
-            if (voiceMode != values[VoiceMode]) {
-                voiceMode = values[VoiceMode];
-                engine.set_poly_unison(voiceMode == 2);
-                engine.set_mono(voiceMode == 1);
-                replayHeldKeys();
-            }
-            break;
         case UnisonCount:
-            engine.set_unison_voices(2 * (values[UnisonCount] + 1));
+            configureVoices(true);
             break;
         case ArpMode:
         case ArpOctaves:
@@ -267,7 +326,9 @@ struct Plugin {
 
     void apply(const Snapshot& snapshot)
     {
-        const bool modeChanged = values[Unison] != snapshot.values[Unison];
+        const bool modeChanged = values[Unison] != snapshot.values[Unison] ||
+            values[VoiceMode] != snapshot.values[VoiceMode] || values[Voices] != snapshot.values[Voices] ||
+            values[UnisonCount] != snapshot.values[UnisonCount];
         values = snapshot.values;
         patch = snapshot.preset < 0 ? initPatch : factoryBank[snapshot.preset].patch;
         for (unsigned i = 0; i < ParamCount; ++i) {
@@ -280,9 +341,9 @@ struct Plugin {
             settings.published[i].store(values[i], std::memory_order_relaxed);
         }
         applyPatch(false);
-        for (const Param id : {Level, Vintage, Tune, UnisonCount, VoiceMode, ArpMode, ArpGate, LfoSync, Tempo})
+        for (const Param id : {Level, Vintage, Tune, ArpMode, ArpGate, LfoSync, Tempo})
             setOption(id);
-        if (modeChanged && heldCount) replayHeldKeys();
+        configureVoices(modeChanged);
         settings.publishedPreset.store(snapshot.preset, std::memory_order_relaxed);
         wake();
     }
@@ -312,7 +373,6 @@ struct Plugin {
         if (id >= ParamCount || !std::isfinite(value)) return false;
         const auto& param = parameters[id];
         const auto raw = param.raw(value);
-        const int dsp = param.dspValue(raw);
         if (raw == values[id]) return false;
         values[id] = raw;
         settings.published[id].store(raw, std::memory_order_relaxed);
@@ -321,9 +381,9 @@ struct Plugin {
         else if (param.storage == Storage::Fx16 || param.storage == Storage::FxChoice)
             setFx(static_cast<Param>(id));
         else {
-            writePatch(patch, static_cast<Param>(id), dsp);
+            writePatch(patch, static_cast<Param>(id), param.dspValue(raw));
             applyPatch(true);
-            if (id == Unison && heldCount) replayHeldKeys();
+            if (id == Unison) configureVoices(true);
         }
         if (output && output->try_push) {
             const clap_event_param_value_t event{
@@ -341,9 +401,11 @@ struct Plugin {
     {
         engine.reset_runtime();
         fx.reset_runtime();
-        for (auto& note : notes) note = {};
+        std::fill_n(notes.begin(), noteExtent, HeldNote{});
         heldKeys.fill(0);
-        heldCount = noteCount = 0;
+        heldCount = noteCount = noteExtent = 0;
+        orderedKeys = 0;
+        pedal = false;
         wake();
         haveTempo = playing = false;
         updateTempo();
@@ -373,12 +435,16 @@ struct Plugin {
         for (auto& note : notes) {
             if (note.used) continue;
             note = {event, true, true, false};
+            noteExtent = std::max(noteExtent, uint16_t(&note - notes.data() + 1));
             ++heldKeys[event.key];
             ++heldCount;
             ++noteCount;
             // The original voice allocator retriggers an already-held pitch. Keep each
             // CLAP note's gate separately so one release cannot cut another's sustain.
-            engine.note_on(event.key, velocityOf(event));
+            forgetKey(event.key);
+            keyOrder[orderedKeys++] = event.key;
+            keyVelocity[event.key] = velocityOf(event);
+            engine.note_on(event.key, keyVelocity[event.key]);
             wake();
             return;
         }
@@ -387,24 +453,28 @@ struct Plugin {
     void noteOff(const clap_event_note_t& event, bool choke)
     {
         if (event.port_index == -1 && event.channel == -1 && event.key == -1 && event.note_id == -1) {
-            for (auto& note : notes) {
+            for (unsigned i = 0; i < noteExtent; ++i) {
+                auto& note = notes[i];
                 note.down = false;
                 note.end = choke;
             }
             heldKeys.fill(0);
             heldCount = 0;
+            orderedKeys = 0;
+            pedal = false;
             if (choke) engine.choke(-1);
             else engine.all_notes_off();
             return;
         }
-        for (auto& note : notes) {
+        for (unsigned i = 0; i < noteExtent; ++i) {
+            auto& note = notes[i];
             const auto& n = note.address;
             if (!note.used || (event.port_index != -1 && event.port_index != n.port_index) ||
                 (event.channel != -1 && event.channel != n.channel) || (event.key != -1 && event.key != n.key) ||
                 (event.note_id != -1 && event.note_id != n.note_id) || (!note.down && !choke))
                 continue;
             if (note.down) {
-                --heldKeys[n.key];
+                if (--heldKeys[n.key] == 0) forgetKey(n.key);
                 --heldCount;
             }
             note.down = false;
@@ -422,7 +492,8 @@ struct Plugin {
     void sendNoteEnds(const clap_output_events_t* output, uint32_t time)
     {
         if (noteCount == heldCount) return;
-        for (auto& note : notes) {
+        for (unsigned i = 0; i < noteExtent; ++i) {
+            auto& note = notes[i];
             if (!note.used || note.down || (!note.end && engine.sounding(note.address.key))) continue;
             auto ended = note.address;
             ended.header = {sizeof(ended), time, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_END, 0};
@@ -431,6 +502,7 @@ struct Plugin {
                 --noteCount;
             }
         }
+        while (noteExtent && !notes[noteExtent - 1].used) --noteExtent;
     }
 
     void midi(const clap_event_midi_t& midi, const clap_output_events_t* output)
@@ -456,6 +528,7 @@ struct Plugin {
                 const Param id = cc[key - 8];
                 edit(id, parameters[id].value(std::llround(value * double(MaxRaw) / 127.0)), output, midi.header.time);
             } else {
+                if (key == 64) pedal = value >= 64;
                 engine.midi(status, key, value);
             }
         } else {
@@ -519,13 +592,32 @@ struct Plugin {
             if (wet) {
                 engine.render(mono.data(), chunk);
                 fx.process(mono.data(), left, right, chunk);
-                for (uint32_t i = 0; i < chunk; ++i) {
+                uint32_t i = 0;
+#if defined(__ARM_NEON)
+                if (gain == 1.0) {
+                    for (; i + 4 <= chunk; i += 4) {
+                        vst1q_f32(left + i, clipUnity(left + i));
+                        vst1q_f32(right + i, clipUnity(right + i));
+                    }
+                }
+#endif
+                for (; i < chunk; ++i) {
                     left[i] = std::clamp(float(left[i] * gain), -1.0f, 1.0f);
                     right[i] = std::clamp(float(right[i] * gain), -1.0f, 1.0f);
                 }
             } else {
                 engine.render(left, chunk);
-                for (uint32_t i = 0; i < chunk; ++i) {
+                uint32_t i = 0;
+#if defined(__ARM_NEON)
+                if (gain == 1.0) {
+                    for (; i + 4 <= chunk; i += 4) {
+                        const auto samples = clipUnity(left + i);
+                        vst1q_f32(left + i, samples);
+                        vst1q_f32(right + i, samples);
+                    }
+                }
+#endif
+                for (; i < chunk; ++i) {
                     const auto sample = std::clamp(float(left[i] * gain), -1.0f, 1.0f);
                     left[i] = right[i] = sample;
                 }
@@ -591,7 +683,8 @@ const clap_plugin_params_t params{
         *info = {};
         info->id = index;
         info->flags = CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS;
-        if (p.units == Units::Choice) info->flags |= CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM;
+        if (p.units == Units::Choice) info->flags |= CLAP_PARAM_IS_STEPPED;
+        if (p.choices) info->flags |= CLAP_PARAM_IS_ENUM;
         info->min_value = p.min;
         info->max_value = p.max;
         info->default_value = p.value(defaults[index]);
@@ -612,7 +705,7 @@ const clap_plugin_params_t params{
     [](const clap_plugin_t*, clap_id id, const char* text, double* value) {
         if (id >= ParamCount || !text || !value) return false;
         const auto& param = parameters[id];
-        if (param.units == Units::Choice) {
+        if (param.choices) {
             for (int i = 0; i <= param.max; ++i) {
                 if (std::strcmp(param.choices[i], text) != 0) continue;
                 *value = i;
@@ -674,12 +767,15 @@ bool transfer(const Stream* stream, Transfer call, Byte* data, size_t remaining)
     return true;
 }
 
+// v1 stored the original 94 controls. v2 added the Full/Fast switch.
+constexpr unsigned legacyParams = 94;
+static_assert(Voices == legacyParams);
 constexpr size_t stateBytes = 8 + ParamCount * 4;
 const clap_plugin_state_t state{
     [](const clap_plugin_t* p, const clap_ostream_t* stream) {
         if (!stream || !stream->write) return false;
         const auto snapshot = self(p).settings.view();
-        std::array<uint8_t, stateBytes> bytes{'P', '8', 'S', 'P', 1, uint8_t(snapshot.preset + 1),
+        std::array<uint8_t, stateBytes> bytes{'P', '8', 'S', 'P', 3, uint8_t(snapshot.preset + 1),
                                               uint8_t(ParamCount & 255), uint8_t(ParamCount >> 8)};
         for (unsigned i = 0; i < ParamCount; ++i)
             for (unsigned byte = 0; byte < 4; ++byte)
@@ -689,20 +785,39 @@ const clap_plugin_state_t state{
     [](const clap_plugin_t* p, const clap_istream_t* stream) {
         if (!stream || !stream->read) return false;
         std::array<uint8_t, stateBytes> bytes;
-        if (!transfer(stream, stream->read, bytes.data(), bytes.size()) ||
-            std::memcmp(bytes.data(), "P8SP", 4) != 0 || bytes[4] != 1 ||
-            bytes[5] > std::size(factoryBank) || (unsigned(bytes[6]) | (unsigned(bytes[7]) << 8)) != ParamCount)
-            return false;
+        if (!transfer(stream, stream->read, bytes.data(), 8) || std::memcmp(bytes.data(), "P8SP", 4) ||
+            bytes[5] > std::size(factoryBank)) return false;
+        const unsigned count = unsigned(bytes[6]) | (unsigned(bytes[7]) << 8);
+        const bool legacy = (bytes[4] == 1 && count == legacyParams) ||
+                            (bytes[4] == 2 && count == legacyParams + 1);
+        if (!legacy && (bytes[4] != 3 || count != ParamCount)) return false;
+        if (!transfer(stream, stream->read, bytes.data() + 8, count * 4)) return false;
         uint8_t extra;
         if (stream->read(stream, &extra, 1) != 0) return false;
         Snapshot snapshot{};
         snapshot.preset = int(bytes[5]) - 1;
-        for (unsigned i = 0; i < ParamCount; ++i) {
+        for (unsigned i = 0; i < count; ++i) {
+            uint32_t value = 0;
             for (unsigned byte = 0; byte < 4; ++byte)
-                snapshot.values[i] |= uint32_t(bytes[8 + i * 4 + byte]) << (byte * 8);
-            if (parameters[i].units == Units::Choice && snapshot.values[i] > uint32_t(parameters[i].max))
+                value |= uint32_t(bytes[8 + i * 4 + byte]) << (byte * 8);
+            if (legacy) {
+                if (i == Voices) {
+                    if (value > 1) return false;
+                    continue;
+                }
+                if (i == VoiceMode && value > 2) return false;
+                if (i == UnisonCount) {
+                    if (value > 3) return false;
+                    value = std::min(value, 1u);
+                }
+            }
+            const auto& param = parameters[i];
+            if (param.units == Units::Choice && (value < unsigned(param.min) || value > unsigned(param.max)))
                 return false;
+            snapshot.values[i] = value;
         }
+        if (legacy)
+            snapshot.values[Voices] = snapshot.values[VoiceMode] == 1 && !snapshot.values[Unison] ? 1 : 4;
         self(p).stage(snapshot);
         return true;
     }
@@ -715,7 +830,9 @@ const clap_plugin_preset_load_t presetLoad{
             const auto& preset = factoryBank[i];
             if (std::strcmp(key, preset.key) != 0) continue;
             auto& plugin = self(p);
-            plugin.stage({settingsFor(preset.patch, preset.hasFx ? preset.fx : initFx), int(i)});
+            auto values = settingsFor(preset.patch, preset.hasFx ? preset.fx : initFx);
+            values[Voices] = plugin.settings.view().values[Voices];
+            plugin.stage({values, int(i)});
             if (plugin.hostPresets && plugin.hostPresets->loaded)
                 plugin.hostPresets->loaded(plugin.host, kind, location, key);
             return true;
@@ -849,6 +966,14 @@ clap_process_status process(const clap_plugin_t* p, const clap_process_t* proces
     for (uint32_t i = 0; i < count; ++i) {
         const auto* e = input->get(input, i);
         if (!e || e->time >= frames) continue;
+        // Repeating a value needs no render boundary once the controls are
+        // settled. During a glide the LFO rate is sampled at that boundary.
+        if (e->type == CLAP_EVENT_PARAM_VALUE && e->space_id == CLAP_CORE_EVENT_SPACE_ID &&
+            e->size >= sizeof(clap_event_param_value_t) && !plugin.engine.controls_moving()) {
+            const auto& edit = *reinterpret_cast<const clap_event_param_value_t*>(e);
+            if (edit.param_id < ParamCount && std::isfinite(edit.value) &&
+                parameters[edit.param_id].raw(edit.value) == plugin.values[edit.param_id]) continue;
+        }
         if (e->time > pos) {
             plugin.render(audio.data32[0] + pos, audio.data32[1] + pos, e->time - pos);
             pos = e->time;
@@ -923,7 +1048,7 @@ struct Provider {
 };
 
 const clap_preset_discovery_provider_descriptor_t providerDesc{
-    CLAP_VERSION, "com.hdslave.pro8-sp16.factory", "PRO8 Factory Bank A", "mtzvfilm"
+    CLAP_VERSION, "com.hdslave.pro8-sp16.factory", "PRO1 Factory Bank A", "mtzvfilm"
 };
 
 const clap_preset_discovery_factory_t presetFactory{

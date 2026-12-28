@@ -12,6 +12,20 @@
 
 static bool check_noise()
 {
+    p800::ModulationRng modulation(12345);
+    for (uint32_t seed : {0u, 1u, 12345u, 0xffffffffu}) {
+        std::mt19937 reference(seed);
+        modulation.seed(seed);
+        for (int i = 0; i < 65539; ++i)
+            if (modulation() != reference()) return false;
+#if defined(__arm__) && defined(__ARM_NEON) && defined(__GLIBCXX__)
+        std::uniform_real_distribution<double> bipolar(-1.0, 1.0);
+        for (int i = 0; i < 32768; ++i) {
+            if (modulation.bipolar() != bipolar(reference)) return false;
+            if (!(i % 13) && modulation() != reference()) return false;
+        }
+#endif
+    }
     for (uint64_t seed : {UINT64_C(0), UINT64_C(1), UINT64_MAX, UINT64_C(0x9e3779b97f4a7c15)}) {
         p800::Voice voice;
         uint64_t state = voice.rs = seed;
@@ -61,6 +75,7 @@ static bool check_render_boundaries()
 {
     p800::Engine whole(44100), split(44100);
     const auto play = [](p800::Engine& engine) {
+        engine.set_voices(4);
         for (int key : {48, 52, 55, 59, 62, 65, 69, 72}) engine.note_on(key, 100);
     };
     play(whole);
@@ -90,6 +105,8 @@ static bool check_render_boundaries()
 static bool check_silent_tail()
 {
     p800::Engine whole(44100), split(44100);
+    whole.set_voices(4);
+    split.set_voices(4);
     constexpr std::array keys{45, 52, 57, 61};
     for (auto* engine : {&whole, &split})
         for (int key : keys) engine->note_on(key, 110);
@@ -129,6 +146,8 @@ static bool check_silent_tail()
 static bool check_polyphonic_envelopes()
 {
     p800::Engine block(44100), scalar(44100);
+    block.set_voices(4);
+    scalar.set_voices(4);
     std::array<float, 193> actual{}, expected{};
     constexpr std::array keys{45, 48, 52, 55, 59, 62, 65, 69};
     for (int span = 0; span < 190; ++span) {
@@ -175,6 +194,6 @@ int main()
     if (!check_phase()) { std::fputs("Modulation phase reduction changed\n", stderr); return 1; }
     if (!check_pow10()) { std::fputs("Reverb gain power of ten changed\n", stderr); return 1; }
     if (!check_polyphonic_envelopes()) return 1;
-    if (!check_render_boundaries()) { std::fputs("FIR output differs across render boundaries\n", stderr); return 1; }
+    if (!check_render_boundaries()) { std::fputs("Voice output differs across render boundaries\n", stderr); return 1; }
     if (!check_silent_tail()) return 1;
 }

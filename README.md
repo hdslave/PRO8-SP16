@@ -1,76 +1,36 @@
-# PRO8 for SP-16
+# PRO1 for SP-16
 
-**An eight-voice analog polysynth for the TORAIZ SP-16 running DriftOS, with desktop editions for macOS and
-Windows (CLAP, VST3, AU).**
+**A mono synth for [DriftOS](https://github.com/hdslave/DriftOS) with up to four voices.**
 
-![PRO8 running in DriftOS with the SP-16 Classic theme: the Filter bank on the CLOUD CHOIR patch, with the host's knob strip below](docs/media/sp16/pro8-in-hdslaveos-sp16.png)
+![PRO1 starts with one voice on the Voice page](docs/media/sp16/pro1-voice.png)
 
-PRO8 is mtzvfilm's circuit-level emulation of the Behringer PRO-800, an eight-voice polysynth descended from the
-Prophet-600. This fork ports it to the SP-16 as a stereo CLAP instrument for
-[DriftOS](https://github.com/hdslave/DriftOS). The port uses the same calibrated engine and has a new
-touchscreen panel in which every bank maps directly to the SP-16's six encoders. It also includes the desktop
-plug-ins.
+PRO1 opens on a dry, two-oscillator lead. Hold a note and play another to slide between pitches with
+the same envelope. Let go of the top note to return to the held key. Adjust **Glide** on **Poly-Mod**
+to set the travel time. For chords, turn **Voice → Voices** (encoder 4) up to 2, 3 or 4.
 
-DSP by **mtzvfilm** · ig: [mtzv_film](https://instagram.com/mtzv_film) · SP-16 port by **hdslave**
+The mono design takes its cues from the TORAIZ AS-1. Oscillator A has a triangle sub one octave down.
+A resonant four-pole low-pass feeds a two-pole resonant high-pass. The underlying oscillator and
+low-pass models come from mtzvfilm’s PRO8. No hardware match to an AS-1 has been established.
 
-### ⬇ [Download PRO8 1.1.4](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4): SP-16 instrument · macOS universal CLAP, VST3 and AU · Windows x64 VST3 and CLAP
-
-## PRO8 on the SP-16
-
-- **A panel built for the unit.** Its 94 parameters are arranged in 18 banks of six, with black painted metal,
-  red segment readouts and a meter under each display. Tap a bank, or turn the big selector, and the six encoders
-  and the host's knob strip follow it.
-- **The full engine.** It has eight voices per instance, two oscillators per voice, the four-pole resonant filter
-  with self-oscillation, 2× oversampling, poly-mod and the arpeggiator with host tempo sync. The effects are the
-  BBD chorus, a tape, BBD or ping-pong delay, and a plate, hall or cloud reverb.
-- **The factory bank.** All 100 PRO8 factory patches are available from the track's **PRESETS** menu, and your own
-  patches save to the shared preset library. Projects store the sound through CLAP state.
-- **Polyphonic MIDI from an external keyboard.** You can play up to eight notes at once, each with its own
-  velocity and release. Sustain and pitch bend also work. This needs the plug-in track MIDI routing in DriftOS 0.0.4-alpha or later,
-  as described in the [SP-16 guide](sp16/README.md#play-from-an-external-midi-keyboard).
-- **Tuned for the Cortex-A9.** Every SP-16 optimization was checked sample for sample against an unoptimized
-  build. The one exception, a denormal flush every 64 frames, changes release tails only more than 600 dB below full
-  scale. 1.1.2 added upstream PRO8 1.0.4's effect and stability fixes, so an eight-note chord with filter LFO,
-  chorus, delay and reverb uses 5.5–6.2% more instructions per audio callback than 1.1.1. That is still 7.0–7.8%
-  fewer than 1.1.0, in Cortex-A9 emulation.
-
-| | |
+| Mixer | Filter |
 | --- | --- |
-| ![Filter bank](docs/media/sp16/pro8-sp16-filter.png) | ![Osc A bank](docs/media/sp16/pro8-sp16-osc-a.png) |
-| **Filter:** cutoff, resonance, envelope amount, key tracking, velocity and aftertouch | **Osc A:** pitch, tune mode, pulse width and waveforms |
-| ![Amp Env bank](docs/media/sp16/pro8-sp16-amp-env.png) | ![LFO bank](docs/media/sp16/pro8-sp16-lfo.png) |
-| **Amp Env:** ADSR, curve and speed range | **LFO:** rate, six shapes, range, amount, fade-in and tempo sync |
-| ![Arp bank](docs/media/sp16/pro8-sp16-arp.png) | ![Reverb bank](docs/media/sp16/pro8-sp16-reverb.png) |
-| **Arp:** pattern, octaves, clock rate, gate, tempo source and tempo | **Reverb:** plate, hall or cloud, with size, pre-delay, damping and mix (shown switched on) |
+| ![Mixer bank](docs/media/sp16/pro1-mixer.png) | ![Filter bank](docs/media/sp16/pro1-filter.png) |
+| Turn **Sub** up for weight under the fundamental. | Raise **HP Cutoff** to thin the low end, then add **HP Res** to emphasize the edge. |
 
-The panel images were rendered by the 1.1.4 unit plug-in at the screen's native 780 × 285. The top image shows the
-1.1.4 Linux ARM64 build in the DriftOS desktop preview, built from DriftOS `0066b26` and set to the
-SP-16 Classic theme.
+The 18 PRO8 banks keep their six-encoder layout, including Poly-Mod, the arpeggiator, chorus, delay and
+reverb. All 100 factory patches follow the voice count you choose. The [SP-16 guide](sp16/README.md)
+covers priority, unison, MIDI, old projects and installation.
 
-### Install on the stick
+**Upgrading from PRO8** — Back up your projects and move `PRO8.clap` off the stick before installing
+PRO1. They share a CLAP ID. PRO1 reads older projects, but PRO8 cannot read new PRO1 saves.
+Hardware testing is pending.
 
-1. Download `PRO8-1.1.4-sp16.zip` from the [1.1.4 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4).
-2. Unzip it on your computer and copy `PRO8.clap` from it into the `Plugins` folder at the root of the DriftOS stick.
-   Copy that file, not the whole `Plugins` folder: on a Mac, **Replace** would delete your other plug-ins.
-3. Make a **PLUGIN** track, choose **PRO8** from **SELECT PLUGIN**, and select **OPEN UI**.
-
-The [SP-16 guide](sp16/README.md) lists all 18 banks and their encoders, explains keyboard setup and presets, and
-describes how to build the plug-in from source.
-
-### Testing
-
-The unit plug-in passes all 43 sp16plugins conformance checks under Cortex-A9 emulation. Its engine and effects
-match upstream PRO8 1.0.4's desktop output to within float rounding, except that the SP-16 build keeps 1.1.1's
-output low-pass corners. Without effects, the 100 factory patches differ from 1.1.1 by at most −73.6 dBFS, at the
-start of notes; the effect changes are listed in the [changelog](CHANGELOG.md). The DriftOS host test
-verifies eight-note polyphony, voice stealing, sustain, pitch bend and panic, and its capture matches 1.1.1 byte for
-byte. CPU headroom on a physical SP-16 has not been measured for this release.
+DSP by **mtzvfilm** · [mtzv_film](https://instagram.com/mtzv_film) · SP-16 port by **hdslave**
 
 ## The desktop editions
 
 The macOS and Windows plug-ins are the original PRO8 desktop instrument. They have up to 64 voices, the WebView
-panel, the 26-bank preset library and `.syx`, `.fxp` and `.fxb` import and export. This release builds them from
-the same engine source as the SP-16 edition.
+panel, the 26-bank preset library and `.syx`, `.fxp` and `.fxb` import and export. The PRO1 voice limit applies only to the SP-16 build.
 
 ![PRO8 1.1.4 desktop panel on macOS](docs/media/pro8.png)
 
@@ -139,16 +99,10 @@ sings — not a generic "analog-style" synth.
 - MIDI CCs follow the PRO-800 MIDI map
 - Factory content: a 100-patch PRO8 bank (pads, ambient, drones, leads, arpeggios); your own PRO-800 banks load as .syx
 
-### Installing
+### Desktop downloads
 
-Download `PRO8-1.1.4.pkg` from the [1.1.4 release](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.1.4). The installer is not signed
-with an Apple developer certificate: right-click it → **Open** (or System Settings → Privacy & Security → **Open Anyway**).
-The plugins are installed to `/Library/Audio/Plug-Ins`; presets live in `~/Library/Application Support/PRO8/Banks`.
-
-**Windows 10 / 11 (x64):** download `PRO8-1.1.4-windows-x64.zip`, copy the folder `PRO8.vst3` to
-`C:\Program Files\Common Files\VST3\` and `PRO8.clap` to `C:\Program Files\Common Files\CLAP\`. The panel needs the
-Microsoft Edge WebView2 Runtime (part of Windows 10 / 11). Presets live in `%APPDATA%\PRO8\Banks`; projects and
-presets move between macOS and Windows.
+See [mtzvfilm’s original PRO8 releases](https://github.com/mtzvfilm/PRO8/releases) for macOS and Windows.
+This repository packages PRO1 for SP-16. The desktop build still uses the root `VERSION` file.
 
 ### Building the desktop plug-ins
 

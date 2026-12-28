@@ -109,8 +109,16 @@ void chassis(Canvas& c)
             c.indexed({x, y, tileSize, tileSize}, grain.data(), steel.data());
     c.outline({0, 0, Screen::width, Screen::height}, lip, 1);
     c.indexed({12, 9, plate::width, plate::height}, plate::pixels, plate::palette);
+    // Reuse the printed PRO lettering and scope trace. Draw the numeral
+    // in the same stencil weight with a chamfered shoulder and foot.
+    c.fill({184, 46, 47, 34}, 0xff0d0c0c);
+    constexpr uint32_t print = 0xffd8c7aa;
+    for (int y = 0; y < 8; ++y)
+        c.fill({199 - y, 47 + y, 13 + y, 1}, print);
+    c.fill({203, 55, 9, 18}, print);
+    c.fill({192, 73, 31, 6}, print);
     c.fill({12, 157, plate::width, 10}, black);
-    c.text(44, 158, "8-VOICE POLYPHONIC SYNTHESIZER", 1, muted);
+    c.text(52, 158, "1-4 VOICE ANALOG SYNTHESIZER", 1, muted);
     c.line(13, 174, 766, 174, black, 2);
     c.line(13, 176, 766, 176, lip, 1);
     for (int x : {6, Screen::width - 7})
@@ -205,7 +213,8 @@ void controlModule(Canvas& c, unsigned bank, unsigned i, uint32_t raw)
 
     constexpr unsigned steps = 21;
     const uint32_t limit = p.units == Units::Choice ? uint32_t(p.max) : MaxRaw;
-    const unsigned position = (uint64_t(raw) * (steps - 1) + limit / 2) / limit;
+    const unsigned base = p.units == Units::Choice ? unsigned(p.min) : 0;
+    const unsigned position = (uint64_t(raw - base) * (steps - 1) + (limit - base) / 2) / (limit - base);
     const unsigned start = p.units == Units::Bipolar ? steps / 2 : 0;
     for (unsigned n = 0; n < steps; ++n) {
         const bool on = n >= std::min(start, position) && n <= std::max(start, position);

@@ -44,7 +44,7 @@ static double TUNE_C = 0.0;      // master tune in cents (SETTINGS: A = 440 Hz -
 static double VINTAGE_X = 0.0;   // 0..1: VINTAGE above 50 % - random per-note detune (sigma 3 c), cutoff scatter (3 %), drift x3
 static double VINTAGE = 0.0;     // 1: per-voice VCO tuning and scale compression as measured on the unit     // share of the resonance compensation gain seen by the input stage
        // in-loop odd-order softness (distortion growing with resonance)
-static double OSC_HF_FC = 40000, OSC_HF_SLOPE = 0.0;   // off: it only compensated the VCF ceiling / res-0 errors fixed later   // VCO top-end loss above C5 (fc at C5, octaves of fc per octave of pitch)
+[[maybe_unused]] static double OSC_HF_FC = 40000, OSC_HF_SLOPE = 0.0;   // off: it only compensated the VCF ceiling / res-0 errors fixed later   // VCO top-end loss above C5 (fc at C5, octaves of fc per octave of pitch)
 static double TRI_DLY = 0.0, SQR_DLY = 0.0, EDGE_DLY = 4e-6;   // s, shaper delays vs the saw core
 static double TRI_SKEW = 1.0;    // scale of the pitch-dependent triangle skew below
 // triangle trough at 0.5+skew; the skew grows with pitch (fitted to the even harmonics of m_osc_full C1..C6)
@@ -188,9 +188,22 @@ Engine::Engine(double s) {
     set_character(VINTAGE, VINTAGE_X, OSC_SPREAD);
     u_tune = TUNE_C;
     set_sample_rate(s);
+#ifndef PRO8_SP16
     std::mt19937 rng_x(4321);   // voices 9..64 draw from their own generator: the 8-voice random sequence stays as it was
-    for (int i = 0; i < NV; ++i) { Voice& v = V[i]; auto& g = i < NV_HW ? rng : rng_x; v.a.ph = (uni(g) + 1) / 2; v.b.ph = (uni(g) + 1) / 2; v.envelopes.fenv.start = 0.0; v.envelopes.fenv.under = 0.0; v.envelopes.aenv.start = AMP_ATT_START; }   // filter env: no attack start offset (poly-mod env takes)
-    for (int i = 0; i < NV; ++i) V[i].rs = 0x9E3779B97F4A7C15ULL * (uint64_t)(i + 1);
+#endif
+    for (int i = 0; i < NV; ++i) {
+        auto& v = V[i];
+#ifdef PRO8_SP16
+        auto& g = rng;
+#else
+        auto& g = i < NV_HW ? rng : rng_x;
+#endif
+        v.a.ph = (uni(g) + 1) / 2;
+        v.b.ph = (uni(g) + 1) / 2;
+        v.envelopes.fenv.start = v.envelopes.fenv.under = 0.0;
+        v.envelopes.aenv.start = AMP_ATT_START;
+        v.rs = 0x9E3779B97F4A7C15ULL * uint64_t(i + 1);
+    }
 }
 #ifndef PRO8_SP16
 // ---- voice workers: the voices share no state inside a block, so they can run on several cores; the mix is summed in
@@ -244,29 +257,31 @@ void Engine::update_voice_rates() {
 void Engine::set_sample_rate(double s) {
     if (!std::isfinite(s) || s < 8000.0) s = 48000.0;
     for (auto& v : V) {
-        v.m_inca = v.m_incb = v.m_hfa = v.m_hfb = Memo{};
+        v.m_inca = v.m_incb = Memo{};
         v.m_vint = Memo2{};
 #ifndef PRO8_SP16
+        v.m_hfa = v.m_hfb = Memo{};
         v.m_gl = v.m_gq = v.m_ks = v.m_vc = Memo{};
         v.m_warp = Memo2{};
 #endif
     }
-    out_sr = s; sr = 2.0 * s; dt = 1.0 / sr;   // everything runs at 2x, decimated by a linear-phase FIR at the output
 #ifdef PRO8_SP16
+    out_sr = sr = s;
+    dt = 1.0 / sr;
     lfoNoiseRate = 1.0 - p800math::exp(-2 * PI * 40.0 * dt);
     lfoNoiseScale = 0.36 / 0.577 / std::sqrt(lfoNoiseRate / (2 - lfoNoiseRate));
     outputHighpass = 1.0 / (1.0 + 2 * PI * OUT_HP_HZ * dt);
-    drift_a_step = p800math::exp(-128.0 * dt / DRIFT_TAU);
+    drift_a_step = p800math::exp(-64.0 * dt / DRIFT_TAU);
     drift_b_step = DRIFT_C * std::sqrt(1 - drift_a_step * drift_a_step);
     knob_step = 1.0 - p800math::exp(-16.0 * dt / 0.010);
     update_voice_rates();
     for (auto& voice : V) voice.filter = {};
     controls_dirty = true;
 #else
+    out_sr = s; sr = 2.0 * s; dt = 1.0 / sr;
     if (sh_lfo.capacity() < 8192) { sh_lfo.reserve(8192); sh_ln.reserve(8192); sh_vib.reserve(8192); sh_pw.reserve(8192); }
     if (vbuf.capacity() < (size_t)NV * 2048) vbuf.reserve((size_t)NV * 2048);
     if (nthreads > 0 && !pool_) pool_ = new Pool(nthreads);
-#endif
     {   // decimation FIR: Kaiser-windowed sinc, flat to ~0.46 out_sr
         const int N = DEC_TAPS; double fc = 0.46 * out_sr / sr, beta = 8.0, sum = 0;
         auto i0 = [](double x) { double s1 = 1, t = 1; for (int k = 1; k < 30; ++k) { t *= (x / (2 * k)) * (x / (2 * k)); s1 += t; } return s1; };
@@ -279,10 +294,10 @@ void Engine::set_sample_rate(double s) {
         for (auto& v : dec_buf) v = 0;
         dec_pos = 0;
     }
+#endif
     {   // output stage of the unit (measured saw rolloff, every note): one-pole 14 kHz + two-pole 20 kHz Q 0.75 (bilinear)
 #ifdef PRO8_SP16
-        // SP-16 keeps the 1.1.1 corners, so the 41 kHz pole stays at 41 kHz at 44.1 kHz. A bilinear low-pass only needs
-        // its corner below the internal Nyquist frequency.
+        // Keep both output corners below Nyquist at the host rate.
         const auto inBand = [this](double hz) { return hz < 0.5 * sr ? hz : 0.49 * sr; };
         double w1 = p800math::tan(PI * inBand(OUT_LP_HZ) / sr); lp1_b = w1 / (1 + w1); lp1_a = (w1 - 1) / (w1 + 1);
         double w = p800math::tan(PI * std::min(OUT_LP2_HZ, 0.49 * sr) / sr), q = OUT_LP2_Q, n0 = 1 + w / q + w * w;
@@ -307,17 +322,24 @@ void Engine::reset() {
     invalidate_pitch_targets();
 #endif
     hp_x = hp_y = lp1_x = lp1_y = bq_z1 = bq_z2 = lfo_pw_sm = 0;
+#ifndef PRO8_SP16
     for (auto& d : dec_buf) d = 0;
     dec_pos = 0;
+#endif
     arp_pos = 0; arp_t = 0; arp_off_t = -1; arp_stepno = 0; arp_note = -1; arp_held.clear();
     for (auto& v : V) {
         v.note = -1; v.vel = 0; v.gate = false; v.steal = 0; v.pend_note = -1; v.pend_uslot = -1;
         auto& e = v.envelopes;
         e.aenv.st = Env::Idle; e.aenv.lv = 0; e.fenv.st = Env::Idle; e.fenv.lv = 0;
         for (auto& s : v.s) s = 0;
-        v.sfb = v.spost = v.nz = v.hfa = v.hfb = v.sync_res = v.a_prev = 0;
+        v.sfb = v.spost = v.nz = v.sync_res = v.a_prev = 0;
+#ifdef PRO8_SP16
+        v.subPhase = v.hpBand = v.hpLow = 0;
+#else
+        v.hfa = v.hfb = v.xprev = 0;
+#endif
         e.vca_sm = v.cv_a = v.cv_b = v.cv_f = v.cv_fs = v.mx_a = v.mx_b = e.cv_amp = e.cv_as = 0;
-        e.rbp = e.rlp = v.xprev = 0; v.cv_ok = false;
+        e.rbp = e.rlp = 0; v.cv_ok = false;
     }
 }
 
@@ -347,7 +369,7 @@ Voice::PitchTargets Engine::oscillator_targets(const Voice& v, int index, double
     double common = v.pitchCents + vibrato + u_tune;
     if (P.bend_target == 1) common += bend * (P.pitch_range / 2048.0) * 100.0;
     common += tuning_expression;
-    if (P.unison) {
+    if (P.unison && nvoices > 1) {
         const double dm = P.detune * 127.0 / 65535.0;
         const int slot = v.uslot >= 0 ? v.uslot : index;
         common += DETUNE_SLOPE[slot] * dm + DETUNE_OFS[slot] * std::min(1.0, dm / 8.0);
@@ -380,8 +402,11 @@ void Engine::update_filter(Voice& v, int i, double oct) {
     wc = std::clamp(wc, GB_WC_MIN, std::min(GB_WC_MAX, 0.42 * sr));
     if (coef.hz != wc) {
         coef.hz = wc;
-        const double gl = p800math::tan_positive(PI * std::min(wc + GB_LEAK_HZ, 0.45 * sr) * dt);
-        const double gq = p800math::tan_positive(PI * std::min(GB_RQ * wc, 0.42 * sr) * dt);
+        // wc is already limited to 0.42 * sr. At 8 kHz and above the 0.5 Hz
+        // leak stays inside the 0.45 limit and the shelf reaches at most
+        // 0.126 * sr, always in the first octant of the tangent polynomial.
+        const double gl = p800math::tan_positive(PI * (wc + GB_LEAK_HZ) * dt);
+        const double gq = p800math::tan_reduced(PI * (GB_RQ * wc) * dt, false);
         coef.gl = gl / (1 + gl);
         coef.gq = gq / (1 + gq);
         coef.h1 = 1 - coef.gl;
@@ -464,6 +489,16 @@ void Engine::update_controls() {
     controls.pitchB = oscPitchB(P.freq_b, P.freqmode_b, pitch);
     const double fine = P.fine_b - 32768.0;
     controls.fineB = fine > 0 ? fine / 32767.0 * 25.5 : fine / 32768.0 * 22.0;
+    controls.subLevel = P.sub > 0 ? mixer_gain(P.sub) : 0;
+    // Two integrators with trapezoidal feedback. Fade to a true bypass at the
+    // bottom of the knob so zero preserves the original low-pass response.
+    controls.hpBlend = std::min(1.0, P.hp_cutoff / 1024.0);
+    if (controls.hpBlend > 0) {
+        const double hz = 20 * p800math::exp2(P.hp_cutoff * (10.0 / 65535));
+        controls.hpG = p800math::tan_positive(PI * std::min(hz * dt, 0.45));
+        controls.hpK = 1.4142135623730951 - 1.314213562373095 * (P.hp_res / 65535.0);
+        controls.hpNorm = 1 / (1 + controls.hpG * (controls.hpG + controls.hpK));
+    }
     controls.mixA = mixer_gain(P.vol_a);
     controls.mixB = mixer_gain(P.vol_b);
     const double resonance = interp(GB_RES_K, P.res);
@@ -506,7 +541,6 @@ void Engine::update_controls() {
         controls.cutoff = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
         const double ratio = controls.cutoff / GB_WARP_F;
         controls.warp = std::min(0.95, ratio * ratio * ratio);
-        controls.cutoffLevel = p800math::pow(10.0, interp(CUTOFF_FLOOR_DB, P.cutoff) / 20.0);
     }
     controls.polyEnv = (P.pm_env - 32768.0) / 1000.0 * 182.0;
     controls.polyPitch = P.pm_freq ? interp(PM_FREQ_AMT, P.pm_oscb) : 0.0;
@@ -563,6 +597,10 @@ void Engine::start_voice(int i, int note, int vel, double interval, bool from_ze
     if (!had && last_pitch >= 0) { v.pitch = last_pitch; had = true; }   // a voice that never played glides from the last note played
     if (v.envelopes.aenv.st == Env::Idle && !v.gate) {   // the 3340s run all the time: a silent voice's oscillators are somewhere in their cycle
         v.a.ph = (uni(rng) + 1) / 2; v.b.ph = (uni(rng) + 1) / 2;
+#ifdef PRO8_SP16
+        v.subPhase = 0.5 * v.a.ph;
+        v.hpBand = v.hpLow = 0;
+#endif
         v.cv_ok = false;   // snap S&H CV filters to the new note/patch on silent start
     }
     v.note = note; v.vel = vel; v.gate = true; v.age = ++clock; v.interval = interval; v.t_on = 0;
@@ -618,8 +656,8 @@ void Engine::arp_step() {
     else idx = arp_pos % N;
     ++arp_pos; ++arp_stepno; arp_note = order[idx];
     // arp notes are not keys: they bypass the key / held-note lists (MONO and UNISON would keep them as held keys)
-    if (P.unison && !poly_uni) uni_play(arp_note, arp_vel);
-    else if (mono && !P.unison) { V[0].uslot = -1; start_voice(0, arp_note, arp_vel, 0, false); }
+    if (single()) { V[0].uslot = -1; start_voice(0, arp_note, arp_vel, 0, false); }
+    else if (P.unison && !poly_uni) uni_play(arp_note, arp_vel);
     else note_on_poly(arp_note, arp_vel);
 }
 void Engine::note_on(int n, int vel) {
@@ -631,13 +669,19 @@ void Engine::note_on(int n, int vel) {
         else if (std::find(arp_held.begin(), arp_held.end(), n) == arp_held.end()) arp_held.push_back(n);
         return;
     }
+    if (single()) {
+        mono_held.erase(std::remove_if(mono_held.begin(), mono_held.end(), [&](auto& h) { return h.first == n; }), mono_held.end());
+        mono_held.push_back({n, vel});
+#ifdef PRO8_SP16
+        play_priority_key(n);
+#else
+        V[0].uslot = -1; start_voice(0, n, vel, 0, false);
+#endif
+        return;
+    }
     if (P.unison && !poly_uni) {
         uni_held.erase(std::remove_if(uni_held.begin(), uni_held.end(), [&](auto& h) { return h.first == n; }), uni_held.end());
         uni_held.push_back({n, vel}); uni_play(n, vel); return;
-    }
-    if (mono && !P.unison) {   // MONO: voice 1 only, last-note priority; releasing returns to the previous held note
-        mono_held.erase(std::remove_if(mono_held.begin(), mono_held.end(), [&](auto& h) { return h.first == n; }), mono_held.end());
-        mono_held.push_back({n, vel}); V[0].uslot = -1; start_voice(0, n, vel, 0, false); return;
     }
     note_on_poly(n, vel);
 }
@@ -655,7 +699,7 @@ void Engine::uni_play(int n, int vel) {
 void Engine::note_on_poly(int n, int vel) {
     if (P.unison && poly_uni) {   // POLY UNISON: every note gets its own stack of uni_n voices (pattern intervals, detune fan by slot)
         for (auto& v : V) if (v.gate && (v.note == n || v.pend_note == n)) { v.gate = false; v.pend_note = -1; v.envelopes.aenv.gate_off(); v.envelopes.fenv.gate_off(); }
-        for (int k = 0; k < uni_n; ++k) {
+        for (int k = 0; k < std::min(uni_n, pool()); ++k) {
             int iv = k == 0 ? 0 : (k - 1 < 7 ? P.unison_pattern[k - 1] : 0xFF);
             if (iv == 0xFF) continue;
             int i = alloc_voice(true); if (i < 0) break;
@@ -701,14 +745,20 @@ void Engine::note_off(int n) {
         }
         return;
     }
-    if (mono && !P.unison) {
+    if (single()) {
+#ifndef PRO8_SP16
         bool top = !mono_held.empty() && mono_held.back().first == n;
+#endif
         mono_held.erase(std::remove_if(mono_held.begin(), mono_held.end(), [&](auto& h) { return h.first == n; }), mono_held.end());
         if (sustain_pedal) return;
+#ifdef PRO8_SP16
+        if (!mono_held.empty()) { play_priority_key(-1); return; }
+#else
         if (top && !mono_held.empty()) { start_voice(0, mono_held.back().first, mono_held.back().second, 0, false); return; }
         if (!mono_held.empty()) return;
+#endif
     }
-    if (P.unison && !poly_uni) {   // UNISON: releasing the sounding key returns to the previous held one
+    else if (P.unison && !poly_uni) {   // UNISON: releasing the sounding key returns to the previous held one
         bool top = !uni_held.empty() && uni_held.back().first == n;
         uni_held.erase(std::remove_if(uni_held.begin(), uni_held.end(), [&](auto& h) { return h.first == n; }), uni_held.end());
         if (sustain_pedal) return;
@@ -726,6 +776,42 @@ void Engine::all_notes_off() {
     uni_held.clear(); mono_held.clear(); arp_held.clear(); arp_note = -1; arp_off_t = -1;
 }
 #ifdef PRO8_SP16
+void Engine::set_voices(int n) {
+    n = std::clamp(n, 1, NV);
+    if (n == nvoices) return;
+    // Retire stolen notes and release tails before shrinking the active pool.
+    choke(-1);
+    nvoices = n;
+    rr = 0;
+}
+
+void Engine::play_priority_key(int pressed) {
+    auto target = mono_held.back();
+    if (keyPriority != Priority::Last) {
+        for (const auto& key : mono_held)
+            if (keyPriority == Priority::Low ? key.first < target.first : key.first > target.first)
+                target = key;
+    }
+    auto& v = V[0];
+    if (v.gate && v.note == target.first && pressed != target.first) return;
+    v.uslot = -1;
+    if (!v.gate || keyRetrigger || v.note == target.first) {
+        start_voice(0, target.first, target.second, 0, false);
+        return;
+    }
+    // Legato changes pitch without resetting either envelope, oscillator,
+    // modulation fade, or per-strike drift.
+    v.note = target.first;
+    v.vel = target.second;
+    v.velocity = v.vel / 127.0;
+    v.velocityCurve = p800math::pow(v.velocity, 1.15);
+    update_velocity(v);
+    v.pitch_target = last_pitch = v.note;
+    const double glide = interp(GLIDE_T, P.glide);
+    if (glide <= 0) { v.pitch = v.pitch_target; v.glide_rate = 0; }
+    else v.glide_rate = (P.glide_mode == 0 ? std::fabs(v.pitch_target - v.pitch) : 12.0) / glide;
+}
+
 void Engine::choke(int key) {
     if (key < 0) {
         all_notes_off();
@@ -738,7 +824,7 @@ void Engine::choke(int key) {
         note_off(key);
         sustain_pedal = pedal;
     }
-    for (int i = 0; i < pool(); ++i) {
+    for (int i = 0; i < NV; ++i) {
         auto& v = V[i];
         if (key >= 0 && v.note != key && v.pend_note != key) continue;
         const auto noise = v.rs;
@@ -768,10 +854,8 @@ void Engine::reset_runtime() {
     last_pitch = -1;
     rr = 0; clock = 0; control_frame = 0;
     hp_x = hp_y = lp1_x = lp1_y = bq_z1 = bq_z2 = 0;
-    std::fill(std::begin(dec_buf), std::end(dec_buf), 0.0);
-    dec_pos = 0;
     rng.seed(12345);
-    for (int i = 0; i < pool(); ++i) V[i].rs = 0x9E3779B97F4A7C15ULL * uint64_t(i + 1);
+    for (int i = 0; i < NV; ++i) V[i].rs = 0x9E3779B97F4A7C15ULL * uint64_t(i + 1);
     gauss.reset();
     P = Pt; movingCount = 0; controls_dirty = true;
     transport_start();
@@ -796,10 +880,14 @@ void Engine::sustain_release() {
         }
         return;
     }
-    if (mono && !P.unison) {
+    if (single()) {
+#ifdef PRO8_SP16
+        if (!mono_held.empty()) { play_priority_key(-1); return; }
+#else
         if (!mono_held.empty()) { if (V[0].note != mono_held.back().first) start_voice(0, mono_held.back().first, mono_held.back().second, 0, false); return; }
+#endif
     }
-    if (P.unison && !poly_uni && !uni_held.empty()) {
+    else if (P.unison && !poly_uni && !uni_held.empty()) {
         int sounding = -1; for (auto& v : V) if (v.gate) { sounding = v.note; break; }
         if (sounding != uni_held.back().first) uni_play(uni_held.back().first, uni_held.back().second);
         return;
@@ -1155,6 +1243,7 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     } else v.a_prev = oa;
     if (SYNC_TAU > 0) { oa_out += v.sync_res; v.sync_res *= p800math::exp(-dt / SYNC_TAU); }
     oa = oa_out;
+#ifndef PRO8_SP16
     // VCO high-pitch rolloff: above ~C5 the oscillators lose their top end (m_osc_combo / m_osc_full C6-C7)
     if (OSC_HF_SLOPE > 0) {
         auto hf = [&](double inc) { double fc = OSC_HF_FC * p800math::exp2(-std::max(0.0, p800math::log2(inc / dt / 523.25)) * OSC_HF_SLOPE);
@@ -1162,6 +1251,7 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
         double ga = v.m_hfa(inc_a, hf), gb = v.m_hfb(inc_b, hf);
         v.hfa += ga * (oa - v.hfa); v.hfb += gb * (ob - v.hfb); oa = v.hfa; ob = v.hfb;
     }
+#endif
     {   // per-VCO coupling capacitor and level-OTA input
         const double kh = mixer_step;
         v.mx_a = flush_later(v.mx_a + kh * (oa - v.mx_a)); oa -= v.mx_a;
@@ -1179,6 +1269,12 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     }
 #ifdef PRO8_SP16
     double x = controls.mixA * oa + controls.mixB * ob;
+    // The divider follows A pitch (including glide, bend and poly-mod).
+    // It runs even with A muted, so raising Sub never restarts its phase.
+    if (controls.subLevel > 0)
+        x += controls.subLevel * (1.0 - 4.0 * std::fabs(v.subPhase - 0.5));
+    v.subPhase += 0.5 * inc_a;
+    if (v.subPhase >= 1) v.subPhase -= 1;
 #else
     double x = mixer_gain(P.vol_a) * oa + mixer_gain(P.vol_b) * ob;
 #endif
@@ -1194,7 +1290,7 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     x += VOICE_NOISE * v.rnd();   // VCO/mixer hiss heard while the VCA is open (m_osc_full: ~-83 dB/bin at 2-12 kHz on the open triangle)
     // cutoff
 #ifdef PRO8_SP16
-    x *= controls.cutoffLevel;
+    // The calibrated passband floor is 0 dB throughout the cutoff range.
     double oct = controls.fixedFilterOctaves;
     if (!controls.fixedFilterCV) {
         oct = controls.filterEnv * fe * fvel;
@@ -1312,6 +1408,14 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     y *= GB_OUT;
     // VCA (+ aftertouch VCA modulation and bend -> volume)
 #ifdef PRO8_SP16
+    if (controls.hpBlend > 0) {
+        const double g = controls.hpG;
+        const double high = (y - (controls.hpK + g) * v.hpBand - v.hpLow) * controls.hpNorm;
+        const double band = v.hpBand + g * high;
+        v.hpBand = band + g * high;
+        v.hpLow += 2 * g * band;
+        y += controls.hpBlend * (high - y);
+    }
     const double avel = v.ampVelocityGain;
 #else
     const double curve = p800math::pow(v.vel / 127.0, 1.15);
@@ -1332,52 +1436,34 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
 }
 
 #ifdef PRO8_SP16
-// Adjacent outputs share coefficients and overlapping history. Each sum keeps
-// the original tap order, including the final unpaired center sample.
-template<int Frames>
-void Engine::decimate_frames(const double* history, float* out, double gain) const {
-    constexpr int midpoint = DEC_TAPS / 2;
-    double sums[Frames]{};
-    for (int k = 0; k < midpoint; ++k) {
-        for (int i = 0; i < Frames; ++i) {
-            const double* window = history + 2 * i;
-            sums[i] += dec_h[k] * (window[k] + window[DEC_TAPS - 1 - k]);
-        }
-    }
-    for (int i = 0; i < Frames; ++i) {
-        sums[i] += dec_h[midpoint] * history[midpoint + 2 * i];
-        const double value = sums[i] * gain;
-        out[i] = std::isfinite(value) ? static_cast<float>(value) : 0.0f;
-    }
-}
-#endif
-
-#ifdef PRO8_SP16
 // A non-finite filter output makes the voice sum non-finite, so the sum is tested in place of each voice. A voice
 // whose filter failed restarts it from rest and adds silence for this sample, as the per-voice test does.
 double Engine::silence_failed_filters(const int* active, int count, const double* outputs) {
     double mix = 0;
     for (int k = 0; k < count; ++k) {
         auto& v = V[active[k]];
-        if (std::isfinite(v.s[3])) {
+        if (std::isfinite(outputs[k])) {
             mix += outputs[k];
             continue;
         }
         for (auto& state : v.s) state = 0;
-        v.sfb = v.spost = 0;
+        v.sfb = v.spost = v.hpBand = v.hpLow = 0;
     }
-    return mix;
+    return std::isfinite(mix) ? mix : 0.0;
 }
 
-// Every voice is flushed, including one that has gone silent since the last flush.
+// Shrinking the pool clears its retired voices, so only the active pool needs flushing.
 void Engine::flush_block_states() {
-    for (auto& v : V) {
+    for (int i = 0; i < pool(); ++i) {
+        auto& v = V[i];
         for (double& state : v.s) state = flush_denorm(state);
         v.spost = flush_denorm(v.spost);
         v.sfb = flush_denorm(v.sfb);
         v.mx_a = flush_denorm(v.mx_a);
         v.mx_b = flush_denorm(v.mx_b);
         v.nz = flush_denorm(v.nz);
+        v.hpLow = flush_denorm(v.hpLow);
+        v.hpBand = flush_denorm(v.hpBand);
     }
     hp_y = flush_denorm(hp_y);
     lp1_x = flush_denorm(lp1_x);
@@ -1419,7 +1505,7 @@ void Engine::render(float* out, int n) {
     auto shared = [&](int s, double& lfo, double& vib) {   // per-sample global modulation (LFO, vibrato, arpeggio, knob glide)
 #ifdef PRO8_SP16
         s = control_frame++;
-        if ((s & 127) == 0) {
+        if ((s & 63) == 0) {
             for (int i = 0; i < pool(); ++i) {
                 auto& v = V[i];
                 v.drift_a = drift_a_step * v.drift_a + drift_b_step * gauss(rng);
@@ -1472,7 +1558,11 @@ void Engine::render(float* out, int n) {
         lfo_ph += lhz * dt; if (lfo_ph >= 1) lfo_ph -= 1;
         if (p800math::floor(lfo_ph * 2) != half) lfo_rand = uni(rng);
 #endif
+#if defined(PRO8_SP16) && defined(__arm__) && defined(__ARM_NEON) && defined(__GLIBCXX__)
+        lfo_noise += nc * (rng.bipolar() * nscale - lfo_noise);
+#else
         lfo_noise += nc * (uni(rng) * nscale - lfo_noise);
+#endif
 #ifdef PRO8_SP16
         vib = 0.0;
         if (controls.vibratoDepth != 0.0) {
@@ -1503,40 +1593,31 @@ void Engine::render(float* out, int n) {
         lfo_pw_sm += pw_cv_c * ((P.lfo_shape == 4 ? lfo_noise : lfo) - lfo_pw_sm);   // PW CV is shared and smoothed on the unit
     };
     auto output = [&](int s, double mix) {   // DC block, output filters, 2x decimation
+#ifndef PRO8_SP16
         if (!std::isfinite(mix)) mix = 0;
+#endif
         double y = flush_later(hpa * (hp_y + mix - hp_x)); hp_x = mix; hp_y = y;
         { double o = flush_later(lp1_b * y + lp1_b * lp1_x - lp1_a * lp1_y); lp1_x = y; lp1_y = o; y = o; }
         { double o = bq_b0 * y + bq_z1; bq_z1 = flush_later(bq_b1 * y - bq_a1 * o + bq_z2); bq_z2 = flush_later(bq_b2 * y - bq_a2 * o); y = o; }
         if (!std::isfinite(y)) { hp_x = hp_y = lp1_x = lp1_y = bq_z1 = bq_z2 = 0; y = 0; }
 #ifdef PRO8_SP16
-        dec_buf[dec_pos + DEC_HISTORY] = y;
-#endif
+        out[s] = static_cast<float>(y * gain);
+#else
         dec_buf[dec_pos] = y;
         if (++dec_pos == DEC_HISTORY) dec_pos = 0;
         if (s & 1) {
-#ifdef PRO8_SP16
-            const int frame = s >> 1;
-            // Flush a partial group at the caller's render boundary.
-            const int group = frame % FIR_LANES + 1;
-            if (group != FIR_LANES && frame + 1 != n) return;
-            const double* history = dec_buf + dec_pos;
-            float* first = out + frame + 1 - group;
-            if (group == FIR_LANES) {
-                decimate_frames<FIR_LANES>(history, first, gain);
-            } else {
-                history += 2 * (FIR_LANES - group);
-                for (int i = 0; i < group; ++i)
-                    decimate_frames<1>(history + 2 * i, first + i, gain);
-            }
-#else
             double acc = 0; int j = dec_pos;
             for (int k = 0; k < DEC_TAPS; ++k) { acc += dec_h[k] * dec_buf[j]; j = (j + 1) % DEC_TAPS; }
             const double val = acc * gain;
             out[s >> 1] = std::isfinite(val) ? (float)val : 0.0f;
-#endif
         }
+#endif
     };
+#ifdef PRO8_SP16
+    const int N = pool(), S = n;
+#else
     const int N = std::max(nvoices, pool()), S = 2 * n;
+#endif
     int act[NV], na = 0;
     const bool arpCanTrigger = arp_mode && !arp_held.empty();
 #ifdef PRO8_SP16
@@ -1576,7 +1657,7 @@ void Engine::render(float* out, int n) {
     {
         // A gated voice with settled pitch can render its envelopes ahead until
         // the next event. Voices with identical histories share one stream.
-        constexpr int batchSize = 32;
+        constexpr int batchSize = 8;
         EnvelopeLevels envelope[NV][batchSize];
         int source[NV], streamCount = 0;
         const EnvelopeLevels* levels[NV]{};

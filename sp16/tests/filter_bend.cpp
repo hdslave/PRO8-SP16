@@ -16,6 +16,7 @@ int main()
     p800::Engine live(44100), refreshed(44100), unbent(44100);
     std::array<float, 64> actual{}, expected{}, neutral{};
     for (auto* synth : {&live, &refreshed, &unbent}) {
+        synth->set_voices(4);
         synth->set_patch(patch);
         synth->midi(0xd0, 37, 0);
         for (int key : {48, 52, 55}) synth->note_on(key, 100);
