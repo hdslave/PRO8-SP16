@@ -2,6 +2,8 @@
 
 **A mono synth for [DriftOS](https://github.com/hdslave/DriftOS) with up to four voices.**
 
+[**Download PRO1 1.2.0 for SP-16**](https://github.com/hdslave/PRO8-SP16/releases/download/v1.2.0/PRO1-1.2.0-SP-16.zip) · [Install and play](sp16/README.md#install) · [Release notes and checksum](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.2.0)
+
 ![PRO1 starts with one voice on the Voice page](docs/media/sp16/pro1-voice.png)
 
 PRO1 opens on a dry, two-oscillator lead. Hold a note and play another to slide between pitches with
