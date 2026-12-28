@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 — PRO1 for SP-16 — 2026-12-28
+
+- Use `com.hdslave.pro1` for the instrument and `com.hdslave.pro1.factory` for its bank. The parameter IDs, preset keys and sound format are unchanged. Use DriftOS with project and preset migration for earlier files.
+
 ## 1.2.0 — PRO1 for SP-16 — 2026-12-27
 
 - Start with one voice. Use **Voice → Voices** for up to four at the host sample rate.

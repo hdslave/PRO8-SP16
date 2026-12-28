@@ -1,15 +1,16 @@
-# PRO1 1.2.0 for the TORAIZ SP-16
+# PRO1 1.2.1 for the TORAIZ SP-16
 
 PRO1 is a stereo CLAP instrument for [DriftOS](https://github.com/hdslave/DriftOS). It starts with one
 voice, a pair of oscillators and an octave-down triangle sub. The 98 parameters share the 18 six-encoder
 banks from PRO8. The arpeggiator, chorus, delay, reverb and 100 factory patches are included.
 
+**SP-16 1.2.1** uses `com.hdslave.pro1`. Back up projects and presets before upgrading. Open a copy in [DriftOS with project and preset migration](https://github.com/hdslave/DriftOS/commit/551c9fffe91e823f1a82366228bdad1638352390) or a later build. Your earlier user presets remain available. Saving an edit creates a copy under the new ID.
+
 ## Install
 
 1. Unzip the PRO1 SP-16 package on your computer. Back up your existing plug-in and projects.
 2. Move the old `PRO8.clap` off the stick. Copy `PRO1.clap` and the `PRO1` folder into the existing
-   `Plugins` folder at the root of the stick. Use DriftOS with project ID migration to
-   open older projects. Back up standalone user presets before upgrading.
+   `Plugins` folder at the root of the stick.
 3. In DriftOS, make a **PLUGIN** track, choose **PRO1** from **SELECT PLUGIN** and select **OPEN UI**.
 
 ## Voice and tone
@@ -131,7 +132,7 @@ For the native DSP regression tests, configure the preview build with `-DBUILD_T
 `ctest --test-dir build/sp16-preview --output-on-failure`.
 
 To package the unit binary for the stick, run
-`sp16/package.sh /path/to/sp16plugins build/sp16-unit/PRO1.clap build/PRO1-1.2.0-SP-16.zip`.
+`sp16/package.sh /path/to/sp16plugins build/sp16-unit/PRO1.clap build/PRO1-1.2.1-SP-16.zip`.
 
 ## License
 

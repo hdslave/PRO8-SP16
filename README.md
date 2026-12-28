@@ -24,7 +24,9 @@ reverb. All 100 factory patches follow the voice count you choose. The [SP-16 gu
 covers priority, unison, MIDI, old projects and installation.
 
 **Upgrading from PRO8** — Back up your projects and move `PRO8.clap` off the stick before installing
-PRO1. This SP-16 build uses `com.hdslave.pro1`. Use DriftOS with project ID migration to open older projects.
+PRO1.
+
+**SP-16 1.2.1** uses `com.hdslave.pro1`. Back up projects and presets before upgrading. Open a copy in [DriftOS with project and preset migration](https://github.com/hdslave/DriftOS/commit/551c9fffe91e823f1a82366228bdad1638352390) or a later build. Your earlier user presets remain available. Saving an edit creates a copy under the new ID.
 Hardware testing is pending.
 
 DSP by **mtzvfilm** · [mtzv_film](https://instagram.com/mtzv_film) · SP-16 port by **hdslave**
