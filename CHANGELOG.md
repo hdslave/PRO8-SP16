@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0 — PRO1 for SP-16 — 2026-12-29
+
+- Blend oscillator waveforms, smooth waveform edges and sync resets, and extend oscillator B fine
+  tuning to ±50 cents. Poly-Mod uses B’s waveform.
+- Keep the pulse audible through deep LFO sweeps and retain the original pulse polarity in
+  saw blends. A pulse alone fades out at the manual width limits with modulation off.
+- Compute edge corrections only on samples containing an edge, wrap or sync reset.
+- Retune the resonant four-pole low-pass and speed up its envelope response. Full and Half key
+  tracking now rise an octave over 12 and 24 keys. Filter gain lookup runs at audio rate.
+- These changes affect saved sounds. All parameter IDs, preset keys and the state format are unchanged.
+  Desktop PRO8 retains its existing engine.
+
 ## 1.2.1 — PRO1 for SP-16 — 2026-12-28
 
 - Use `com.hdslave.pro1` for the instrument and `com.hdslave.pro1.factory` for its bank. The parameter IDs, preset keys and sound format are unchanged. Use DriftOS with project and preset migration for earlier files.

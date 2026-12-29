@@ -1,10 +1,15 @@
-# PRO1 1.2.1 for the TORAIZ SP-16
+# PRO1 1.3.0 for the TORAIZ SP-16
+
+**Sound change since 1.2.1** — Back up the installed plug-in and work on a copy of your project.
+The same parameter values can sound different, especially with several waveforms selected,
+oscillator B detuned, narrow pulses, Poly-Mod or high resonance.
+Keep the previous binary for recalls.
 
 PRO1 is a stereo CLAP instrument for [DriftOS](https://github.com/hdslave/DriftOS). It starts with one
 voice, a pair of oscillators and an octave-down triangle sub. The 98 parameters share the 18 six-encoder
 banks from PRO8. The arpeggiator, chorus, delay, reverb and 100 factory patches are included.
 
-**SP-16 1.2.1** uses `com.hdslave.pro1`. Back up projects and presets before upgrading. Open a copy in [DriftOS with project and preset migration](https://github.com/hdslave/DriftOS/commit/551c9fffe91e823f1a82366228bdad1638352390) or a later build. Your earlier user presets remain available. Saving an edit creates a copy under the new ID.
+**SP-16 1.2.1 and later** use `com.hdslave.pro1`. Back up projects and presets before upgrading. Open a copy in [DriftOS with project and preset migration](https://github.com/hdslave/DriftOS/commit/551c9fffe91e823f1a82366228bdad1638352390) or a later build. Your earlier user presets remain available. Saving an edit creates a copy under the new ID.
 
 ## Install
 
@@ -26,8 +31,25 @@ banks from PRO8. The arpeggiator, chorus, delay, reverb and 100 factory patches 
 - **Mixer → Sub** (encoder 6) blends a triangle one octave below oscillator A. **Filter → HP Cutoff**
   and **HP Res** (encoders 5 and 6) shape a resonant two-pole high-pass after the four-pole low-pass.
   Set **HP Cutoff** to zero to bypass the high-pass. Filter velocity and aftertouch are on **Pressure**.
-- The mono controls draw on the TORAIZ AS-1. The oscillator and low-pass models retain their PRO8
-  character. There has been no calibration against an AS-1.
+- **Osc A** and **Osc B** still have three waveform switches. Try **Triangle + Saw** for a blend
+  between the two. Adding a waveform now adjusts the blend level. With **Pulse** alone and no
+  modulation, **Pulse Width** gives a square at 50% and silence at either end. **Mixer → Osc B Fine** spans
+  ±50 cents. For slow beating, start near the center.
+- **LFO Send → Pulse Width** moves both pulses. With a nonzero LFO amount the duty cycle stays
+  between 2% and 98%, so a deep sweep keeps playing. Try A Pulse alone, Width 31%, Triangle LFO,
+  Fast range, Rate 43% and Amount 76%. Add Saw for a hollow blend. Set Amount to zero or disable
+  the route to reach silence at the manual width limits.
+- **Mixer → Hard Sync** restarts A each time B wraps. Turn up A, lower B and sweep A’s pitch.
+  **Poly-Mod → Osc B Amt** uses B’s waveform even with B turned down in the mixer.
+- **Filter → Resonance** can make the low-pass sing on its own. Start at low monitor volume.
+  Set both oscillator levels, Sub, Noise, Env Amt, Vintage and HP Cutoff to zero. Disable filter
+  modulation. Set Cutoff to 40%, Resonance to 100% and Key Track to Full. Play C4, then C5.
+  The filter tone rises an octave. On Half, play C4 then C6 for the same rise. At the upper and
+  lower frequency limits, the filter stops tracking.
+
+The design follows the [TORAIZ AS-1](https://www.pioneerdj.com/en/product/music-production/toraiz-as-1/)
+for oscillator tuning, pulse width and filter tracking. The blend levels, drive and response curves
+are PRO1 design choices. Calibration against a physical AS-1 is still open.
 
 ## Play and edit
 
@@ -92,13 +114,17 @@ to the PRO1 track in **CHANNEL MAPPING**. Sustain, velocity, pitch bend and pres
 
 ## Engine and tests
 
-The SP-16 engine allocates four voice slots. It shares pitch and filter calculations where the
-voices agree, smooths moving controls, and skips silent voices. On ARM the modulation generator
+The SP-16 engine allocates four voice slots. It smooths moving controls and skips silent voices.
+Both oscillators and the sub correct waveform edges at fractional sample positions. For PWM the
+engine tracks the moving pulse edge, including when it overtakes the oscillator on a low note. The four-pole
+filter interpolates a shared tuning table prepared at the host rate. It computes feedback every
+sample, with a soft limit on the drive. On ARM the modulation generator
 spreads its work across small batches to avoid a large refill in one audio block.
 
 The regression tests cover voice allocation, priority, pedal and retrigger behaviour, sub pitch,
-high-pass response, old project states, factory recall, filter bend, oscillator octaves and
-split callbacks. CPU headroom and live playing on the physical SP-16 remain unverified.
+high-pass response, old project states, factory recall, filter bend, self-oscillation pitch,
+pulse width, deep PWM, hard sync, high triangle harmonics, oscillator tuning and split callbacks. CPU headroom
+and live playing on the physical SP-16 remain unverified.
 
 ## Build
 
@@ -132,7 +158,7 @@ For the native DSP regression tests, configure the preview build with `-DBUILD_T
 `ctest --test-dir build/sp16-preview --output-on-failure`.
 
 To package the unit binary for the stick, run
-`sp16/package.sh /path/to/sp16plugins build/sp16-unit/PRO1.clap build/PRO1-1.2.1-SP-16.zip`.
+`sp16/package.sh /path/to/sp16plugins build/sp16-unit/PRO1.clap build/PRO1-1.3.0-SP-16.zip`.
 
 ## License
 

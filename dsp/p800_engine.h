@@ -12,6 +12,8 @@
 #ifdef PRO8_SP16
 #include "p800_math.h"
 #include "modulation_rng.h"
+#include "pro1_filter.h"
+#include "pro1_oscillator.h"
 #endif
 
 namespace p800 {
@@ -104,36 +106,36 @@ struct Voice {
     p800math::OctaveCache octaveA, octaveB;
 #endif
     double velocityCurve = 0, velocity = 0, ampVelocityGain = 1, filterVelocityGain = 1;
-    double cachedPitch = std::nan(""), pitchCents = 0, oscDeviationA = 0, oscDeviationB = 0, pitchCorrection = 0;
-    double keytrackOctaves = 0, keytrackCorrection = 0;
-    struct FilterCoefficients {
-        double oct = std::nan(""), knob = 0, hz = std::nan("");
-        double gl = 0, gq = 0, h1 = 0, ain = 0, g = 0, g2 = 0, a = 0, kSlope = 0;
-    } filter;
+    double cachedPitch = std::nan(""), pitchCents = 0, oscDeviationA = 0, oscDeviationB = 0;
+    double keytrackOctaves = 0;
+    double previousWidthA = 0, previousWidthB = 0;
+    FourPole filter;
+    double carryA = 0, carryB = 0, carrySub = 0, lastB = 0;
 #endif
     double pitch = 0, pitch_target = 0, glide_rate = 0;   // in semitones (MIDI note units)
     Osc a, b;
     double t_on = 0;                                    // time since note on (mod delay)
-#ifdef PRO8_SP16
-    double s[5] = {}, sfb = 0, spost = 0;  // four poles and the feedback shelf
-#else
+#ifndef PRO8_SP16
     double s[8] = {}, sfb = 0, spost = 0;
 #endif
     double steal = 0;                                   // >0: fast fade before a stolen voice restarts
     int pend_note = -1, pend_vel = 0;
     double interval = 0;                                // unison chord interval (semitones)
     int uslot = -1, pend_uslot = -1; double pend_iv = 0; // unison slot (detune fan position), pending slot/interval on steal
-    double rja = 0, rjb = 0, rjf = 1;
+    double rja = 0, rjb = 0;
 #ifdef PRO8_SP16
+    double cutoffScatter = 0;
     double subPhase = 0, hpBand = 0, hpLow = 0;
     double vintageA = 0, vintageB = 0;
     struct PitchTargets { double a, b; } staticPitch{};
     static constexpr int uncachedSlot = -2; // -1 is the default unison slot
     int cachedSlot = uncachedSlot;
+#else
+    double rjf = 1;
 #endif
     Memo m_inca, m_incb;
-    Memo2 m_vint;
 #ifndef PRO8_SP16
+    Memo2 m_vint;
     Memo m_hfa, m_hfb;
     Memo m_gl, m_gq, m_ks, m_vc;
     Memo2 m_warp;
@@ -167,10 +169,13 @@ struct Voice {
     double nz = 0;                                      // noise source low-pass state
 #ifndef PRO8_SP16
     double hfa = 0, hfb = 0;                            // VCO high-pitch rolloff states
-#endif
     double sync_res = 0;                                // decaying remainder of a sync reset jump
     double a_prev = 0;                                  // osc A one-sample delay (band-limited sync reset)
-    double cv_a = 0, cv_b = 0, cv_f = 0, cv_fs = 0;     // grey-box CV path: S&H RC (723 Hz) on pitch A/B and filter CV, FSLEW state
+#endif
+    double cv_a = 0, cv_b = 0, cv_f = 0; // pitch and filter CV
+#ifndef PRO8_SP16
+    double cv_fs = 0; // desktop filter slew
+#endif
     bool cv_ok = false;
     double mx_a = 0, mx_b = 0;
     double drift_a = 0, drift_b = 0;
@@ -293,8 +298,8 @@ private:
     double tick_voice(Voice& v, int idx, double lfo, double lfo_noise, double vib, double lfo_pw);
     struct Pool; Pool* pool_ = nullptr; int nthreads = -1;   // voice workers (multi-core)
     std::vector<double> sh_lfo, sh_ln, sh_vib, sh_pw, vbuf;   // per-block shared modulation and per-voice output
+    double osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, double duty, double* wrapFraction = nullptr);
 #endif
-    P800_VOICE_CALL double osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, double duty, double* wrapFraction = nullptr);
     void start_voice(int i, int note, int vel, double interval, bool from_zero);
     double sr, dt, out_sr = 48000, noise_c = 1, noise_norm = 1, vca_c = 1, pw_cv_c = 1, lfo_pw_sm = 0;
 #ifndef PRO8_SP16
@@ -306,8 +311,15 @@ private:
 #endif
     double lp1_b = 1, lp1_a = 0, lp1_x = 0, lp1_y = 0, bq_b0 = 1, bq_b1 = 0, bq_b2 = 0, bq_a1 = 0, bq_a2 = 0, bq_z1 = 0, bq_z2 = 0;
     void update_voice_rates();
-    double cv_step = 0, amp_step = 0, filter_step = 0, mixer_step = 0, ring_g = 0;
-    double resonance_hp = 0, ring_width = 0, ring_divisor = 1;
+    double cv_step = 0, amp_step = 0;
+#ifndef PRO8_SP16
+    double filter_step = 0;
+#endif
+    double mixer_step = 0, ring_g = 0;
+#ifndef PRO8_SP16
+    double resonance_hp = 0;
+#endif
+    double ring_width = 0, ring_divisor = 1;
     Patch P, Pt;                                      // current (gliding) and target patch
 #ifndef PRO8_SP16
     bool glide_p = false;
@@ -325,9 +337,9 @@ private:
         Env::Rates ampRates, filterRates;
         double filterReleaseTime;
         double subLevel, hpG, hpK, hpNorm, hpBlend;
+        Waveform shapeA, shapeB;
         double widthA, widthB, pitchA, pitchB, fineB, mixA, mixB, resonance, modDelay;
-        double vibratoDepth, pwmAmount, lfoCents, ampVelocity, filterVelocity, filterEnv, cutoff, warp;
-        double cutoffKnob = std::nan("");
+        double vibratoDepth, pwmAmount, lfoCents, ampVelocity, filterVelocity, filterEnv, cutoff;
         double polyEnv, polyPitch, polyFilter, noiseLevel, keytrack, filterBend, filterPressure;
         int keyReference;
         double fixedFilterOctaves;
@@ -336,18 +348,18 @@ private:
         bool vcaPressure, bendVolume, vcaModulation;
     } controls{};
     struct VoiceCharacter {
-        double cutoffScale = 1.0, cutoffSlope = 0.0, resonance = 1.0;
+        double cutoffOffset = 0.0, resonance = 1.0;
     } character[NV_HW];
-    double resonanceGain[NV_HW]{};
+    PoleTable poles;
+    double resonanceGain[NV_HW]{}, passbandGain[NV_HW]{};
     void update_resonance_gain();
     double tuningSpread = 0.0, driftSpread = 1.0;
-    Memo2 oscPitchA, oscPitchB, sharedWarp;
+    Memo2 oscPitchA, oscPitchB;
     bool controls_dirty = true;
     void update_controls();
     void update_filter_bend();
     void update_velocity(Voice& voice) const;
     void update_keytrack(Voice& voice) const;
-    P800_VOICE_CALL void update_filter(Voice& voice, int index, double oct);
     P800_VOICE_CALL Voice::PitchTargets oscillator_targets(const Voice& v, int index, double vibrato, double lfoCents) const;
     void invalidate_pitch_targets() { for (auto& voice : V) voice.cachedSlot = Voice::uncachedSlot; }
     void update_oscillator_drift(Voice& voice) const;

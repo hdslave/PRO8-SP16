@@ -93,7 +93,7 @@ static const Pt PM_FREQ_AMT[] = {{0, 0}, {8256, .044}, {16512, .181}, {24768, .3
 // ---- per-voice character (measured): cutoff factor and resonance peak at res 49152 --------------
 // per-voice V3320 control scale (m_voices_sweep 25.11, self-oscillation at 330 Hz and 2.8 kHz): offset at 1 kHz, octaves per octave
 static double VOICE_CUTOFF[8] = {0.99987, 0.99949, 0.99338, 0.99849, 0.99125, 0.99477, 0.99500, 0.98807};
-static double VOICE_CSLOPE[8] = {0.00142, 0.00264, 0.00433, 0.00603, 0.00819, 0.01033, 0.01338, 0.01794};
+[[maybe_unused]] static double VOICE_CSLOPE[8] = {0.00142, 0.00264, 0.00433, 0.00603, 0.00819, 0.01033, 0.01338, 0.01794};
 
 // ---- the unit's scale (voice 1 osc A saw, m_osc_full 24.11 19:00, A4 offset removed): cents vs MIDI note
 static const Pt PITCH_DEV[] = {{0, 300}, {24, 136.2}, {31, 52.2}, {36, 20.2}, {43, 16.2}, {48, 14.2}, {55, 9.2}, {60, 6.2},

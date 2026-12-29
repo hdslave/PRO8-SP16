@@ -11,8 +11,13 @@ the same envelope. Let go of the top note to return to the held key. Adjust **Gl
 to set the travel time. For chords, turn **Voice → Voices** (encoder 4) up to 2, 3 or 4.
 
 The mono design takes its cues from the TORAIZ AS-1. Oscillator A has a triangle sub one octave down.
-A resonant four-pole low-pass feeds a two-pole resonant high-pass. The underlying oscillator and
-low-pass models come from mtzvfilm’s PRO8. No hardware match to an AS-1 has been established.
+A resonant four-pole low-pass feeds a two-pole resonant high-pass.
+
+**Sound changes in 1.3.0** — The new oscillators and low-pass change the sound of existing projects.
+The 1.2.1 download above still has the previous sound. The [tone guide](sp16/README.md#voice-and-tone)
+explains how the existing controls respond and how to play the resonating filter.
+The design draws on the [AS-1 specifications](https://www.pioneerdj.com/en/product/music-production/toraiz-as-1/).
+It has not been calibrated against a physical AS-1.
 
 | Mixer | Filter |
 | --- | --- |
@@ -26,7 +31,7 @@ covers priority, unison, MIDI, old projects and installation.
 **Upgrading from PRO8** — Back up your projects and move `PRO8.clap` off the stick before installing
 PRO1.
 
-**SP-16 1.2.1** uses `com.hdslave.pro1`. Back up projects and presets before upgrading. Open a copy in [DriftOS with project and preset migration](https://github.com/hdslave/DriftOS/commit/551c9fffe91e823f1a82366228bdad1638352390) or a later build. Your earlier user presets remain available. Saving an edit creates a copy under the new ID.
+**SP-16 1.2.1 and later** use `com.hdslave.pro1`. Back up projects and presets before upgrading. Open a copy in [DriftOS with project and preset migration](https://github.com/hdslave/DriftOS/commit/551c9fffe91e823f1a82366228bdad1638352390) or a later build. Your earlier user presets remain available. Saving an edit creates a copy under the new ID.
 Hardware testing is pending.
 
 DSP by **mtzvfilm** · [mtzv_film](https://instagram.com/mtzv_film) · SP-16 port by **hdslave**

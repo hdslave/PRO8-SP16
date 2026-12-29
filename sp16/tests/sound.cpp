@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Fingerprints from the first PRO1 voice build, before the DSP optimizations.
+// Fingerprints from PRO1 with the revised oscillators and four-pole filter.
 // Render through the public CLAP API so this also pins the initial patch,
 // control scaling, event timing and legato behaviour.
 #include "../parameters.h"
@@ -123,12 +123,12 @@ int main(int argc, char** argv) {
         std::printf("scene %d  %016llx\n", int(scene), static_cast<unsigned long long>(hash));
         // Different standard libraries supply different initial oscillator phases.
 #if defined(__arm__) && defined(__linux__) && __GNUC__ == 11
-        constexpr uint64_t reference[]{0x0b3cd1bfdba5001f, 0xe6af41780e31e567, 0xedf98d3bc15ed54b,
-                                       0x89eec27286c7e827, 0xbc5266c7d534bd7f};
+        constexpr uint64_t reference[]{0x00a3614b65225c8f, 0xa55c3f58bc4e5cc7, 0x167235680374887b,
+                                       0xdf9a60dfee76ec83, 0x03b00ffb05636d63};
         CHECK(hash == reference[scene]);
 #elif defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
-        constexpr uint64_t reference[]{0x30419cef37915de3, 0x60ddea9f6717ddeb, 0xe0566bd45e482a5b,
-                                       0x5ee1cf1514f38c5f, 0x735348a873a1577f};
+        constexpr uint64_t reference[]{0x51890021f1d4805f, 0xc4f51c82b838b0bf, 0x5443fb142b9cd29b,
+                                       0xf97f3f4e1bf05767, 0x299a1771e138708b};
         CHECK(hash == reference[scene]);
 #else
         uint64_t repeat;

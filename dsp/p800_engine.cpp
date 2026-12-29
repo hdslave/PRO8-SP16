@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 mtzvfilm. PRO8 - https://github.com/mtzvfilm/PRO8
-// PRO-800 behavioural DSP engine. Every law comes from docs/RESULTS.md; constants still to be calibrated are marked CAL.
+// PRO-800 behavioural DSP engine. PRO1 uses its own oscillator and filter
+// on the SP-16. The desktop model retains the calibration in docs/RESULTS.md.
 #include "p800_engine.h"
 #include <array>
 #ifndef PRO8_SP16
@@ -34,28 +35,34 @@ static double EXP_ATT_TARGET = 1.2, EXP_ATT_TAU = 0.66;
 // exp decay/release = RC fall toward 5 % below the end level, cut there (t-6/t-20 dB ratio 3.0 as measured)
 static double EXP_FALL_UNDER = 0.05, EXP_FALL_TAU = 0.46;
 // CAL: constants fitted by tools/cmp_*.py against the recordings
+#ifndef PRO8_SP16
 static double SYNC_DELTA = 0.14, SYNC_TIME = 0.0, SYNC_TAU = 0.0;   // phase A restarts at after a sync reset (negative of this)
+#endif
 static double OUT_LP_HZ = 17000.0, OUT_LP2_HZ = 41000.0, OUT_LP2_Q = 1.2;    // output rolloff (m_osc_full saw, 13 notes); 11 kHz with the black-box filter, 13.5 kHz with the grey-box V3320
 static double A_DETUNE = 0.0;   // cents, osc A vs B (calibration aid)
 static double PW_CV_HZ = 14.0;   // LFO -> PW depth falls with rate like a one-pole at ~14 Hz (m_mod_full PWM grid)
 static double FENV_T = 1.07;     // filter env segments 7 % longer than the VCA's (pitch-exact poly-mod env takes, A/D fast+slow)
-static double RES_SCALE = 1.0;   // overall resonance loop gain (calibration)
+[[maybe_unused]] static double RES_SCALE = 1.0;   // overall resonance loop gain (calibration)
 static double TUNE_C = 0.0;      // master tune in cents (SETTINGS: A = 440 Hz -> 0)
 static double VINTAGE_X = 0.0;   // 0..1: VINTAGE above 50 % - random per-note detune (sigma 3 c), cutoff scatter (3 %), drift x3
 static double VINTAGE = 0.0;     // 1: per-voice VCO tuning and scale compression as measured on the unit     // share of the resonance compensation gain seen by the input stage
        // in-loop odd-order softness (distortion growing with resonance)
 [[maybe_unused]] static double OSC_HF_FC = 40000, OSC_HF_SLOPE = 0.0;   // off: it only compensated the VCF ceiling / res-0 errors fixed later   // VCO top-end loss above C5 (fc at C5, octaves of fc per octave of pitch)
+#ifndef PRO8_SP16
 static double TRI_DLY = 0.0, SQR_DLY = 0.0, EDGE_DLY = 4e-6;   // s, shaper delays vs the saw core
 static double TRI_SKEW = 1.0;    // scale of the pitch-dependent triangle skew below
 // triangle trough at 0.5+skew; the skew grows with pitch (fitted to the even harmonics of m_osc_full C1..C6)
 static const Pt TRI_SKEW_T[] = {{24, 0.0014}, {36, 0.0020}, {48, 0.0030}, {60, 0.0031}, {72, 0.0035}, {84, 0.0030}, {96, 0.0030}};
 static inline double tri_skew(double fhz) { return TRI_SKEW * interp(TRI_SKEW_T, 69.0 + 12.0 * p800math::log2(std::max(fhz, 1.0) / 440.0)); }
-static const double TRI_AMP = 1.39, SQR_AMP = 0.82, NOISE_FULL = 0.365;
+static const double TRI_AMP = 1.39, SQR_AMP = 0.82;
+#endif
+static const double NOISE_FULL = 0.365;
 static double VCA_RING_F = 1.2, VCA_RING_Q = 0.5, VCA_RING_K = -0.07;   // fitted on 12 decay/release takes: tail level error 7.4 -> 3.5 dB
 static double NOISE_LP_HZ = 40000.0;   // noise source: flat (its 11 kHz limit only made up for the black-box filter; grid cut 104: 3.4 -> 1.5 dB)
-static double VOICE_NOISE = 2.2e-3;   // calibrated: gated hiss 2-20 kHz within 1 dB of the unit
+[[maybe_unused]] static double VOICE_NOISE = 2.2e-3;   // calibrated: gated hiss 2-20 kHz within 1 dB of the unit
 static double CIRCUIT_NOISE = 3e-4;   // per-voice input noise; starts self-oscillation like the analog circuit
 
+#ifndef PRO8_SP16
 static inline double polyblep(double t, double dt) {
     if (t < dt) { double x = t / dt; return x + x - x * x - 1.0; }
     if (t > 1.0 - dt) { double x = (t - 1.0) / dt; return x * x + x + x + 1.0; }
@@ -64,11 +71,6 @@ static inline double polyblep(double t, double dt) {
 static inline double wrap01(double x) { return x - p800math::floor(x); }
 
 static inline double shaper_phase(double phase, double delay, double hz) {
-#ifdef PRO8_SP16
-    // osc_sample receives a nonnegative core phase. The unit calibration has
-    // zero delay for both shapers, so its phase needs no general floor.
-    if (delay == 0.0) return phase < 1.0 ? phase : phase - 1.0;
-#endif
     return wrap01(phase - delay * hz);
 }
 // cutoff knob -> fc: fitted table (MIDI 16..120), the old measured law outside, joined smoothly
@@ -94,9 +96,11 @@ static double GB_WC_SCALE = 1.13;      // pole frequency / FILT_FC_PK (grid fit,
 static double GB_LEAK_HZ = 0.5;        // gain-cell output impedance (~1 Mohm, V3320 datasheet) leaks each pole capacitor: fixed in Hz, so the
                                        // loop loses gain at low cutoffs (unit: self-oscillation from CC 113 at 80 Hz, CC 100 at 1.4 kHz; fit 1.7 %)
 static double GB_KSLOPE = 0.015;      // CAL loop gain ~ (wc / 1 kHz)^KSLOPE (gain-cell current gain vs control voltage); with leak 0.5 Hz: self-oscillation onset 80 Hz..12 kHz within 0.7 CC of the unit (was -7.5 at 80 Hz, -5 at 12 kHz)
+#endif
 // CV paths (Behringer main board: 74HC4051 -> 10 nF hold -> TL064 -> 2k2 / 100 nF; Maffez voice trace: FSLEW 100k / 150 nF
 // bridged by antiparallel diodes D16 on the filter CV, then FSUM with poly-mod and ext CV)
 static double CV_RC_HZ = 723.4;        // 1 / (2 pi 2.2k 100n)
+#ifndef PRO8_SP16
 static double FSLEW_TAU = 0.015;       // 100k x 150 nF
 static double FSLEW_OCT = 1.0;         // CAL diode threshold in octaves of filter CV (m_env_full filt_*: 99 c rms without the slew, 94 c with it)
 static double GB_WC_MIN = 39.4, GB_WC_MAX = 36000.0;   // filter CV range of the unit: self-oscillation 21.2 Hz .. 20.45 kHz (m_fenv)
@@ -104,9 +108,11 @@ static double GB_WC_MIN = 39.4, GB_WC_MAX = 36000.0;   // filter CV range of the
 // frequency (so knob and envelope bend alike; m_greybox peaks + m_fenv env amounts)
 static double GB_WARP_F = 35000.0;
 [[maybe_unused]] static double GB_WARP_N = 3.0;   // search on m_fenv env amounts with the knob peaks held: rms ~20 c (was +370 c at amount 49152)
+#endif
 // VCO mixer (Maffez trace): each VCO's selected waves sum into 560 ohm, 47 uF coupling (~6 Hz), V13700 level OTA whose input
 // sees tens of mV (saw 10 Vpp via 165k: +-17 mV against 2 VT = 52 mV) -> tanh(MIX_OTA_K x)/MIX_OTA_K per unit of saw amplitude
-static double MIX_HP_HZ = 6.0, MIX_OTA_K = 0.1;   // OTA input practically linear: any visible tanh worsened the m_osc_full waves (0.48 -> 0.65 dB at 0.33)
+static double MIX_HP_HZ = 6.0;
+[[maybe_unused]] static double MIX_OTA_K = 0.1;   // OTA input practically linear: any visible tanh worsened the m_osc_full waves (0.48 -> 0.65 dB at 0.33)
 // VCO floor: the 3340 goes far below audio (Starsky scan: oscillators at 16 and ~10 Hz at C1); the old 27.5 Hz clamp cut them
 static double VCO_MIN_HZ = 5.0;
 static double DRIFT_TAU = 90.0, DRIFT_C = 0.25;
@@ -115,6 +121,7 @@ static double OSC_SPREAD = 1.0;   // user control: x the measured per-oscillator
 // (m_env_full fast decays: below -20 dB the unit falls ~20 dB per 70 ms, a plain RC-free CV dropped to zero)
 static double AMP_ATT_START = -0.02;    // CAL amp attack start level (all amp env takes: 3.11 dB at -0.045, 3.07 at -0.02, 3.12 at 0)
 static double ASLEW_TAU = 0.03, ASLEW_V = 0.06;   // m_env_full amp (all 170 takes): 3.77 -> 3.11 dB   // s, cents
+#ifndef PRO8_SP16
 static double GB_RES_VT = 4.5;         // CAL resonance OTA input scale (joint fit 25.11: nlgrid + test 4 + lock + sweeps + IMD, score 5.83 -> 5.44)
 static double GB_IN_POL = -1.0;        // which side the IN1 cell cuts off (+1 positive peaks, -1 negative)
 static double GB_IN_VS = 2.6;          // CAL IN1 cell IREF in signal units (m_greybox A+B fifth: 2nd and 3rd order IMD within +-2 dB at all levels, knee 0.3)
@@ -157,6 +164,8 @@ static inline double pm_src(const Patch& P, double ph, double duty, double dc, d
     if (P.sqr_b) { y += sq * (ph < duty ? 0.0 : 2.0); n += 1.0; }
     return n > 0 ? y / n : 0.0;
 }
+
+#endif
 
 double Env::tick(double dt, double Ta, double Td, double S, double Tr, bool exp) {
     switch (st) {
@@ -244,22 +253,24 @@ void Engine::set_threads(int) {}
 void Engine::update_voice_rates() {
     cv_step = 1.0 - p800math::exp(-2 * PI * CV_RC_HZ * dt);
     amp_step = ASLEW_TAU > 0 ? 1.0 - p800math::exp(-dt / ASLEW_TAU) : 0;
-    filter_step = 1.0 - p800math::exp(-dt / FSLEW_TAU);
     mixer_step = 1.0 - p800math::exp(-2 * PI * MIX_HP_HZ * dt);
     ring_g = p800math::tan(PI * VCA_RING_F * dt);
     const double ringQ = 0.5 / VCA_RING_Q;
     ring_width = 2 * ringQ + ring_g;
     ring_divisor = 1 + 2 * ringQ * ring_g + ring_g * ring_g;
+#ifndef PRO8_SP16
+    filter_step = 1.0 - p800math::exp(-dt / FSLEW_TAU);
     const double g = p800math::tan(PI * GB_C1_HZ * dt);
     resonance_hp = g / (1 + g);
+#endif
 }
 
 void Engine::set_sample_rate(double s) {
     if (!std::isfinite(s) || s < 8000.0) s = 48000.0;
     for (auto& v : V) {
         v.m_inca = v.m_incb = Memo{};
-        v.m_vint = Memo2{};
 #ifndef PRO8_SP16
+        v.m_vint = Memo2{};
         v.m_hfa = v.m_hfb = Memo{};
         v.m_gl = v.m_gq = v.m_ks = v.m_vc = Memo{};
         v.m_warp = Memo2{};
@@ -275,7 +286,8 @@ void Engine::set_sample_rate(double s) {
     drift_b_step = DRIFT_C * std::sqrt(1 - drift_a_step * drift_a_step);
     knob_step = 1.0 - p800math::exp(-16.0 * dt / 0.010);
     update_voice_rates();
-    for (auto& voice : V) voice.filter = {};
+    poles.prepare(sr);
+    update_resonance_gain();
     controls_dirty = true;
 #else
     out_sr = s; sr = 2.0 * s; dt = 1.0 / sr;
@@ -331,14 +343,17 @@ void Engine::reset() {
         v.note = -1; v.vel = 0; v.gate = false; v.steal = 0; v.pend_note = -1; v.pend_uslot = -1;
         auto& e = v.envelopes;
         e.aenv.st = Env::Idle; e.aenv.lv = 0; e.fenv.st = Env::Idle; e.fenv.lv = 0;
-        for (auto& s : v.s) s = 0;
-        v.sfb = v.spost = v.nz = v.sync_res = v.a_prev = 0;
+        v.nz = 0;
 #ifdef PRO8_SP16
+        v.carryA = v.carryB = v.carrySub = v.lastB = 0;
+        v.filter = {};
         v.subPhase = v.hpBand = v.hpLow = 0;
 #else
+        for (auto& s : v.s) s = 0;
+        v.sfb = v.spost = v.cv_fs = v.sync_res = v.a_prev = 0;
         v.hfa = v.hfb = v.xprev = 0;
 #endif
-        e.vca_sm = v.cv_a = v.cv_b = v.cv_f = v.cv_fs = v.mx_a = v.mx_b = e.cv_amp = e.cv_as = 0;
+        e.vca_sm = v.cv_a = v.cv_b = v.cv_f = v.mx_a = v.mx_b = e.cv_amp = e.cv_as = 0;
         e.rbp = e.rlp = 0; v.cv_ok = false;
     }
 }
@@ -381,47 +396,8 @@ Voice::PitchTargets Engine::oscillator_targets(const Voice& v, int index, double
     return {a, b};
 }
 
-// The cutoff knob and the summed modulation determine every pole coefficient.
-// Vintage trim and sample rate changes invalidate the voice's cached inputs.
-void Engine::update_filter(Voice& v, int i, double oct) {
-    auto& coef = v.filter;
-    const double wk = controls.cutoff;
-    coef.oct = oct;
-    coef.knob = wk;
-    double wc = oct == 0.0 ? wk : sharedWarp(oct, wk, [&](double shift, double hz) {
-        const double r = controls.warp;
-        const double scale = p800math::exp2(shift);
-        return hz * scale / p800math::exp2_near_zero(p800math::log2(1.0 - r + r * scale * scale * scale) / 3.0);
-    });
-    if (u_vx > 0) wc *= v.rjf;
-    if (u_vint > 0)
-        wc *= v.m_vint(wc, u_vint, [&](double w, double) {
-            const double shift = character[i].cutoffSlope * p800math::log2_normal(std::max(w, 1.0) / 1000.0);
-            return character[i].cutoffScale * p800math::exp2_near_zero(shift);
-        });
-    wc = std::clamp(wc, GB_WC_MIN, std::min(GB_WC_MAX, 0.42 * sr));
-    if (coef.hz != wc) {
-        coef.hz = wc;
-        // wc is already limited to 0.42 * sr. At 8 kHz and above the 0.5 Hz
-        // leak stays inside the 0.45 limit and the shelf reaches at most
-        // 0.126 * sr, always in the first octant of the tangent polynomial.
-        const double gl = p800math::tan_positive(PI * (wc + GB_LEAK_HZ) * dt);
-        const double gq = p800math::tan_reduced(PI * (GB_RQ * wc) * dt, false);
-        coef.gl = gl / (1 + gl);
-        coef.gq = gq / (1 + gq);
-        coef.h1 = 1 - coef.gl;
-        coef.ain = wc / (wc + GB_LEAK_HZ);
-        coef.g = coef.gl * wc / (wc + GB_LEAK_HZ);
-        coef.g2 = coef.g * coef.g;
-        coef.a = coef.g2 * coef.g2 - GB_RHF * coef.g2 - (GB_R - GB_RHF) * coef.gq * coef.g2;
-        // The clamped 39.4 Hz to 36 kHz range keeps this exponent within one tenth of an octave.
-        coef.kSlope = p800math::exp2_fraction(p800math::log2_normal(wc / 1000.0) * GB_KSLOPE);
-    }
-}
-
 void Engine::update_keytrack(Voice& voice) const {
     voice.keytrackOctaves = controls.keytrack * (voice.pitch - controls.keyReference) / 12.0;
-    voice.keytrackCorrection = controls.keytrack * voice.pitchCorrection / 1200.0;
 }
 
 void Engine::update_velocity(Voice& voice) const {
@@ -430,12 +406,16 @@ void Engine::update_velocity(Voice& voice) const {
 }
 
 void Engine::update_resonance_gain() {
-    for (int i = 0; i < NV_HW; ++i)
-        resonanceGain[i] = controls.resonance * character[i].resonance * RES_SCALE;
+    for (int i = 0; i < NV_HW; ++i) {
+        const double k = controls.resonance * character[i].resonance;
+        resonanceGain[i] = k;
+        // Restore most of the bass lost to feedback, leaving room for the peak.
+        passbandGain[i] = 1 + 0.85 * k / (1 + 0.12 * k);
+    }
 }
 
 void Engine::update_filter_bend() {
-    controls.filterBend = bend * (P.pitch_range / 2048.0) / 12.0 * 0.93;
+    controls.filterBend = bend * (P.pitch_range / 2048.0) / 12.0;
     controls.fixedFilterOctaves = (P.bend_target == 2 ? controls.filterBend : 0.0) + controls.filterPressure;
 }
 
@@ -488,10 +468,13 @@ void Engine::update_controls() {
     controls.pitchA = oscPitchA(P.freq_a, P.freqmode_a, pitch);
     controls.pitchB = oscPitchB(P.freq_b, P.freqmode_b, pitch);
     const double fine = P.fine_b - 32768.0;
-    controls.fineB = fine > 0 ? fine / 32767.0 * 25.5 : fine / 32768.0 * 22.0;
-    controls.subLevel = P.sub > 0 ? mixer_gain(P.sub) : 0;
-    // Two integrators with trapezoidal feedback. Fade to a true bypass at the
-    // bottom of the knob so zero preserves the original low-pass response.
+    controls.fineB = fine * (fine > 0 ? 50.0 / 32767 : 50.0 / 32768);
+    controls.shapeA.set(P.saw_a, P.tri_a, P.sqr_a);
+    controls.shapeB.set(P.saw_b, P.tri_b, P.sqr_b);
+    // Give the divider the same full-scale level as a triangle. Keep
+    // its low end usable down to zero, independent of A's mixer fader.
+    controls.subLevel = P.sub * (Waveform::triangleLevel / 65535);
+    // Fade to a true high-pass bypass at the bottom of the knob.
     controls.hpBlend = std::min(1.0, P.hp_cutoff / 1024.0);
     if (controls.hpBlend > 0) {
         const double hz = 20 * p800math::exp2(P.hp_cutoff * (10.0 / 65535));
@@ -499,9 +482,12 @@ void Engine::update_controls() {
         controls.hpK = 1.4142135623730951 - 1.314213562373095 * (P.hp_res / 65535.0);
         controls.hpNorm = 1 / (1 + controls.hpG * (controls.hpG + controls.hpK));
     }
-    controls.mixA = mixer_gain(P.vol_a);
-    controls.mixB = mixer_gain(P.vol_b);
-    const double resonance = interp(GB_RES_K, P.res);
+    // Drive the common filter input with the sum of the blended waves.
+    constexpr double drive = 1.16;
+    controls.mixA = drive * mixer_gain(P.vol_a);
+    controls.mixB = drive * mixer_gain(P.vol_b);
+    const double r = P.res / 65535.0;
+    const double resonance = r * (3.7 + 0.94 * r);
     if (controls.resonance != resonance) {
         controls.resonance = resonance;
         update_resonance_gain();
@@ -515,17 +501,14 @@ void Engine::update_controls() {
     const double amount = std::min(65535.0, P.lfo_amt + P.lfo_at * pressure / 127.0 +
                                             (P.mw_target == 0 ? wheel * MW_AMT[std::min<int>(P.mw_amt, 3)] * 65535.0 : 0.0));
     controls.lfoCents = 0.5 * interp(LFO_PP_CENTS, amount);
-    controls.pwmAmount = amount / 65535.0;
+    controls.pwmAmount = 0.42 * (amount / 65535.0);
+    controls.pulseLfo = controls.pulseLfo && amount > 0 && (P.sqr_a || P.sqr_b);
     controls.vibratoDepth = P.vib_amt / 65535.0;
     controls.dynamicPitch = (P.vib_amt != 0 && (P.mw_target != 1 || wheel != 0)) ||
                             (controls.lfoCents != 0 && (controls.pitchLfoA || controls.pitchLfoB));
     invalidate_pitch_targets();
-    controls.widthA = pw_edge(P.pw_a);
-    controls.widthB = pw_edge(P.pw_b);
-    if (!controls.pulseLfo) {
-        controls.widthA = std::clamp(controls.widthA, 0.02, 0.98);
-        controls.widthB = std::clamp(controls.widthB, 0.02, 0.98);
-    }
+    controls.widthA = Waveform::duty(P.pw_a);
+    controls.widthB = Waveform::duty(P.pw_b);
     const double ampVelocity = P.amp_vel / 65535.0;
     const double filterVelocity = P.filt_vel / 65535.0;
     if (controls.ampVelocity != ampVelocity || controls.filterVelocity != filterVelocity) {
@@ -536,17 +519,14 @@ void Engine::update_controls() {
     controls.filterPressure = 0.047 * pressure * (P.vcf_at / 32768.0);
     update_filter_bend();
     controls.filterEnv = (P.fenv_amt - 32768.0) / 4096.0 * 1.38;
-    if (controls.cutoffKnob != P.cutoff) {
-        controls.cutoffKnob = P.cutoff;
-        controls.cutoff = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
-        const double ratio = controls.cutoff / GB_WARP_F;
-        controls.warp = std::min(0.95, ratio * ratio * ratio);
-    }
+    // Ten octaves from C1. Modulation and keyboard tracking add in pitch
+    // space, keeping the resonance in tune up to the sample-rate limit.
+    controls.cutoff = 2 + P.cutoff * (10.0 / 65535);
     controls.polyEnv = (P.pm_env - 32768.0) / 1000.0 * 182.0;
     controls.polyPitch = P.pm_freq ? interp(PM_FREQ_AMT, P.pm_oscb) : 0.0;
     controls.polyFilter = P.pm_filt ? p800math::pow(P.pm_oscb / 65535.0, 1.25) : 0.0;
     controls.noiseLevel = P.noise ? NOISE_FULL * p800math::pow(10.0, interp(NOISE_DB, P.noise) / 20.0) : 0.0;
-    static const double KT[] = {0.0, 0.47, 0.945};
+    static const double KT[] = {0.0, 0.5, 1.0};
     const double keytrack = KT[std::min<int>(P.keytrk, 2)];
     const int reference = 24 + 12 * P.kbd_ref;
     if (controls.keytrack != keytrack || controls.keyReference != reference) {
@@ -567,12 +547,10 @@ void Engine::update_controls() {
 
 void Engine::set_character(double vint, double vint_x, double spread) {
 #ifdef PRO8_SP16
-    if (vint != u_vint || (vint_x > 0) != (u_vx > 0))
-        for (auto& voice : V) voice.filter.oct = std::nan("");
     if (vint != u_vint) {
         for (int i = 0; i < NV_HW; ++i) {
             if (vint > 0.0) {
-                character[i] = {p800math::pow(VOICE_CUTOFF[i], vint), vint * VOICE_CSLOPE[i],
+                character[i] = {vint * p800math::log2_normal(VOICE_CUTOFF[i]),
                                 1.0 + vint * (VOICE_RES_K[i] - 1.0)};
             } else {
                 character[i] = {};
@@ -599,6 +577,7 @@ void Engine::start_voice(int i, int note, int vel, double interval, bool from_ze
         v.a.ph = (uni(rng) + 1) / 2; v.b.ph = (uni(rng) + 1) / 2;
 #ifdef PRO8_SP16
         v.subPhase = 0.5 * v.a.ph;
+        v.carryA = v.carryB = v.carrySub = v.lastB = 0;
         v.hpBand = v.hpLow = 0;
 #endif
         v.cv_ok = false;   // snap S&H CV filters to the new note/patch on silent start
@@ -609,11 +588,18 @@ void Engine::start_voice(int i, int note, int vel, double interval, bool from_ze
     v.velocityCurve = p800math::pow(v.velocity, 1.15);
     update_velocity(v);
 #endif
+#ifdef PRO8_SP16
+    if (u_vx > 0) {
+        v.rja = u_vx * 3.0 * gauss(rng);
+        v.rjb = u_vx * 3.0 * gauss(rng);
+        v.cutoffScatter = u_vx * (0.03 / 0.6931471805599453) * gauss(rng);
+    } else {
+        v.rja = v.rjb = v.cutoffScatter = 0;
+    }
+    update_oscillator_drift(v);
+#else
     if (u_vx > 0) { v.rja = u_vx * 3.0 * gauss(rng); v.rjb = u_vx * 3.0 * gauss(rng); v.rjf = p800math::exp(u_vx * 0.03 * gauss(rng)); }
     else { v.rja = v.rjb = 0; v.rjf = 1; }
-#ifdef PRO8_SP16
-    v.filter.oct = std::nan(""); // a new strike can choose a different cutoff trim
-    update_oscillator_drift(v);
 #endif
     v.pitch_target = target; last_pitch = target;
     double T = interp(GLIDE_T, P.glide);
@@ -927,6 +913,7 @@ void Engine::midi(uint8_t st, uint8_t d1, uint8_t d2) {
     }
 }
 
+#ifndef PRO8_SP16
 static inline double saw_wave(double phase, double inc) {
     return (1.0 - 2.0 * phase) + polyblep(phase, inc);
 }
@@ -948,17 +935,14 @@ double Engine::osc_sample(Osc& o, double inc, bool saw, bool tri, bool sqr, doub
         const double q = shaper_phase(p, SQR_DLY, fhz);
         const double e = std::min(0.98, duty + EDGE_DLY * fhz);
         const double edge = q - e;
-#ifdef PRO8_SP16
-        // The calibrated pulse edge lies in (0, 1), so this crosses at most one wrap.
-        const double edgePhase = edge < 0.0 ? edge + 1.0 : edge;
-#else
         const double edgePhase = wrap01(edge);
-#endif
         y += SQR_AMP * ((q < e ? -1.0 : 1.0) - polyblep(q, inc) + polyblep(edgePhase, inc));
     }
     advance_phase(o, inc, wrapFraction);
     return y;
 }
+
+#endif
 
 inline double Engine::smooth_amplitude(EnvelopeState& v, double ae, bool gate) const {
     v.vca_sm = flush_denorm(v.vca_sm + (ae - v.vca_sm) * vca_c);
@@ -1081,7 +1065,6 @@ double Engine::tick_voice(Voice& v, int i, double lfo, double lnoise, double vib
         };
         v.oscDeviationA = deviation(0);
         v.oscDeviationB = deviation(1);
-        v.pitchCorrection = interp(PITCH_DEV, v.pitch);
         update_keytrack(v);
         update_oscillator_drift(v);
     }
@@ -1137,7 +1120,8 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
 #ifdef PRO8_SP16
     double da = controls.widthA, db = controls.widthB;
     if (controls.pulseLfo) {
-        const double pwl = lfo_pw * mdf * controls.pwmAmount * 0.42;
+        // Preserve a narrow audible pulse through deep off-center sweeps.
+        const double pwl = lfo_pw * mdf * controls.pwmAmount;
         da = std::clamp(da + pwl, 0.02, 0.98);
         db = std::clamp(db + pwl, 0.02, 0.98);
     }
@@ -1171,13 +1155,14 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     }
     if (P.pm_freq) {
 #ifdef PRO8_SP16
-        const double amount = controls.polyPitch;
+        // The previous band-limited sample of B is available before A's
+        // pitch is computed, even when B is silent in the mixer.
+        ca += 600.0 * controls.polyPitch * v.lastB;
 #else
         const double amount = interp(PM_FREQ_AMT, P.pm_oscb);
-#endif
         ca += 1200.0 * pm_src(P, v.b.ph, db, PMA_DC, PMA_AC, PMA_SQ) * amount;
+#endif
     }
-    // VCO range floor (~27.5 Hz on the unit: poly-mod env / free mode cannot go lower)
 #ifdef PRO8_SP16
     const auto phaseIncrement = [&](double power) {
         return std::clamp(440.0 * power, VCO_MIN_HZ, 0.45 * sr) * dt;
@@ -1202,15 +1187,18 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     double inc_a = std::clamp(440.0 * v.m_inca(ca, [](double c) { return p800math::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt,
            inc_b = std::clamp(440.0 * v.m_incb(cb, [](double c) { return p800math::exp2(c / 1200.0); }), VCO_MIN_HZ, 0.45 * sr) * dt;
 #endif
+#ifdef PRO8_SP16
+    if (!v.cv_ok) { v.previousWidthA = da; v.previousWidthB = db; }
+    double ob = controls.shapeB.tick(v.b.ph, inc_b, v.carryB, v.previousWidthB, db);
+    v.lastB = ob;
+    // Only a wrap can leave B below its phase increment.
+    const double reset = P.sync && v.b.ph < inc_b ? v.b.ph / inc_b : -1;
+    double oa = controls.shapeA.tick(v.a.ph, inc_a, v.carryA, v.previousWidthA, da, reset);
+    v.previousWidthA = da;
+    v.previousWidthB = db;
+#else
     double fbw = -1.0;
     auto oscillator = [&](Osc& osc, double inc, bool saw, bool tri, bool pulse, double duty, double* wrap) {
-#ifdef PRO8_SP16
-        if (!tri && !pulse) {
-            const double sample = saw ? saw_wave(osc.ph, inc) : 0.0;
-            advance_phase(osc, inc, wrap);
-            return sample;
-        }
-#endif
         return osc_sample(osc, inc, saw, tri, pulse, duty, wrap);
     };
     double ob = oscillator(v.b, inc_b, P.saw_b, P.tri_b, P.sqr_b, db, P.sync ? &fbw : nullptr);
@@ -1243,7 +1231,6 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     } else v.a_prev = oa;
     if (SYNC_TAU > 0) { oa_out += v.sync_res; v.sync_res *= p800math::exp(-dt / SYNC_TAU); }
     oa = oa_out;
-#ifndef PRO8_SP16
     // VCO high-pitch rolloff: above ~C5 the oscillators lose their top end (m_osc_combo / m_osc_full C6-C7)
     if (OSC_HF_SLOPE > 0) {
         auto hf = [&](double inc) { double fc = OSC_HF_FC * p800math::exp2(-std::max(0.0, p800math::log2(inc / dt / 523.25)) * OSC_HF_SLOPE);
@@ -1256,25 +1243,19 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
         const double kh = mixer_step;
         v.mx_a = flush_later(v.mx_a + kh * (oa - v.mx_a)); oa -= v.mx_a;
         v.mx_b = flush_later(v.mx_b + kh * (ob - v.mx_b)); ob -= v.mx_b;
+#ifndef PRO8_SP16
         if (MIX_OTA_K > 0) {
-#ifdef PRO8_SP16
-            // The drive is memoryless and preserves polarity. Both coupling capacitors still track the oscillators.
-            if (controls.mixA != 0) oa = ftanh(MIX_OTA_K * oa) / MIX_OTA_K;
-            if (controls.mixB != 0) ob = ftanh(MIX_OTA_K * ob) / MIX_OTA_K;
-#else
             oa = ftanh(MIX_OTA_K * oa) / MIX_OTA_K;
             ob = ftanh(MIX_OTA_K * ob) / MIX_OTA_K;
-#endif
         }
+#endif
     }
 #ifdef PRO8_SP16
     double x = controls.mixA * oa + controls.mixB * ob;
     // The divider follows A pitch (including glide, bend and poly-mod).
     // It runs even with A muted, so raising Sub never restarts its phase.
-    if (controls.subLevel > 0)
-        x += controls.subLevel * (1.0 - 4.0 * std::fabs(v.subPhase - 0.5));
-    v.subPhase += 0.5 * inc_a;
-    if (v.subPhase >= 1) v.subPhase -= 1;
+    constexpr Waveform sub{0, -1, 0};
+    x += controls.subLevel * sub.tick(v.subPhase, 0.5 * inc_a, v.carrySub);
 #else
     double x = mixer_gain(P.vol_a) * oa + mixer_gain(P.vol_b) * ob;
 #endif
@@ -1287,21 +1268,25 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
 #endif
     }
     x += CIRCUIT_NOISE * v.rnd();
+#ifndef PRO8_SP16
     x += VOICE_NOISE * v.rnd();   // VCO/mixer hiss heard while the VCA is open (m_osc_full: ~-83 dB/bin at 2-12 kHz on the open triangle)
+#endif
     // cutoff
 #ifdef PRO8_SP16
-    // The calibrated passband floor is 0 dB throughout the cutoff range.
     double oct = controls.fixedFilterOctaves;
     if (!controls.fixedFilterCV) {
         oct = controls.filterEnv * fe * fvel;
-        if (controls.keytrack != 0.0) {
-            oct += v.keytrackOctaves;
-            oct -= v.keytrackCorrection;
-        }
+        oct += v.keytrackOctaves;
         if (controls.filterLfo) oct += 4.5 * lfo_c / 1200.0;
         if (P.bend_target == 2) oct += controls.filterBend;
         oct += controls.filterPressure;
     }
+    // Smooth the envelope and keyboard CV without the desktop model's
+    // additional 15 ms lag. Audio-rate oscillator modulation follows below.
+    if (!v.cv_ok) v.cv_f = oct;
+    v.cv_f += cvRate * (oct - v.cv_f);
+    v.cv_ok = true;
+    oct = v.cv_f;
 #else
     x *= v.mc_cfl(P.cutoff, [](double c) { return p800math::pow(10.0, interp(CUTOFF_FLOOR_DB, c) / 20.0); });
     double oct = (P.fenv_amt - 32768.0) / 4096.0 * 1.38 * fe * fvel;
@@ -1313,16 +1298,12 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     if (P.lfo_target & 2) oct += 4.5 * lfo_c / 1200.0;        // measured: filter swing = 4.3x the pitch swing (m_lfo_dest)
     if (P.bend_target == 2) oct += bend * (P.pitch_range / 2048.0) / 12.0 * 0.93;
     oct += 0.047 * pressure * (P.vcf_at / 32768.0);
-#endif
     {   // filter CV (knob + env + keytrack + LFO + bend + AT, all from the DAC): S&H RC, then FSLEW (RC 15 ms; big steps pass
         // through the diodes, the output trails the input by the diode drop), then FSUM adds the audio-rate poly-mod
         double cvf = oct;   // the knob part is constant per patch; only the summed modulation needs the RC/slew
         const double ks = filter_step;
         const double kc = cvRate;
         if (!v.cv_ok) { v.cv_f = cvf; v.cv_fs = cvf; }
-#ifdef PRO8_SP16
-        if (cvf != v.cv_f || v.cv_f != v.cv_fs)
-#endif
         {
             v.cv_f += kc * (cvf - v.cv_f);
             double d = v.cv_f - v.cv_fs;
@@ -1334,29 +1315,26 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
         oct = v.cv_fs;
         v.cv_ok = true;
     }
+#endif
     if (P.pm_filt) {
 #ifdef PRO8_SP16
-        const double depth = controls.polyFilter;
+        oct += controls.polyFilter * v.lastB;
 #else
         const double depth = p800math::pow(P.pm_oscb / 65535.0, 1.25);
-#endif
         oct += pm_src(P, v.b.ph, db, PMF_DC, PMF_AC, PMF_SQ) * depth;
+#endif
     }
+#ifdef PRO8_SP16
+    const double cutoff = controls.cutoff + oct + character[i].cutoffOffset +
+                          (u_vx > 0 ? v.cutoffScatter : 0);
+    double y = passbandGain[i] * v.filter.process(x, poles(cutoff), resonanceGain[i]);
+#else
     // ---- V3320 (grey-box, docs/GREYBOX_PLAN.md): 4 inverting OTA-C poles; resonance OTA fed from OUT4 (92k) against OUT2 (74k)
     // through C1 2.2 uF (QCOMP: the bass rises ~3 dB at the self-oscillation threshold instead of falling); oscillation at
     // 0.402 wc with loop gain 1.35. Mapping layer: wc from the measured peak table (peak = 0.402 wc), loop gain from the
     // resonance knob (linear, fit on m_filter_full), per-voice spreads as measured.
     // knob -> pole frequency as measured (GB_FC_RAW, compression included); the summed CV (env, keytrack, LFO ...) acts in the
     // uncompressed domain: unwarp the knob value, add the octaves, warp back
-#ifdef PRO8_SP16
-    const auto& coef = v.filter;
-    if (coef.oct != oct || coef.knob != controls.cutoff)
-        update_filter(v, i, oct);
-    const double Gl = coef.gl, H1 = coef.h1, Gq = coef.gq, ain = coef.ain;
-    const double G = coef.g, G2 = coef.g2, A = coef.a;
-    const double Gh = resonance_hp, Sq = (1 - Gq) * v.s[4];
-    const double K = resonanceGain[i] * coef.kSlope;
-#else
     double wk = GB_WC_SCALE * cutoff_hz_tab(P.cutoff, GB_FC_RAW);
     double wc;
     if (GB_WARP_F < 1e8) {
@@ -1378,7 +1356,6 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     double gq = v.m_gq(wc, [&](double w) { return p800math::tan(PI * std::min(GB_RQ * w, 0.42 * sr) * dt); }), Gq = gq / (1 + gq), Sq = (1 - Gq) * v.s[4];
     double G2 = G * G, G4 = G2 * G2;
     double A = G4 - GB_RHF * G2 - (GB_R - GB_RHF) * Gq * G2;
-#endif
     double xin = GB_IN_POL * cell(GB_IN_POL * x, GB_IN_VS);                                   // IN1 gain cell (A+B summed here): one-sided cut-off
     double S1 = H1 * v.s[0], S2 = H1 * v.s[1], S3 = H1 * v.s[2], S4 = H1 * v.s[3];
     // fb = OUT4 - [RHF OUT2 + (R - RHF) LP(OUT2)];  OUT2 = G2 u + (G S1 + S2),  OUT4 = G4 u + (G3 S1 + G2 S2 + G S3 + S4)
@@ -1393,19 +1370,15 @@ double Engine::synthesize_voice(Voice& v, int i, double lfoCents, double vib, do
     }
     u = GB_STG_ONE != 0 ? GB_STG_ONE * cell(GB_STG_ONE * u, GB_STG_VS, GB_STG_E) : GB_STG_VS * ftanh(u / GB_STG_VS);   // stage-1 cell input limit
     double y2 = 0, y = u;
-#if defined(PRO8_SP16) && defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 4
-#endif
     for (int st = 0; st < 4; ++st) {   // stages 2-4: each V3320 cell has its own input current limit (GB_STG2; 0 = off)
         if (st > 0 && GB_STG2 > 0) y = GB_STG_ONE != 0 ? GB_STG_ONE * cell(GB_STG_ONE * y, GB_STG2, GB_STG_E) : GB_STG2 * ftanh(y / GB_STG2);
         double vv = (ain * y - v.s[st]) * Gl; double o = vv + v.s[st]; v.s[st] = flush_later(o + vv); y = o; if (st == 1) y2 = y; }
     double y2l; { double vv = (y2 - v.s[4]) * Gq; y2l = vv + v.s[4]; v.s[4] = flush_later(y2l + vv); }
     { double fb = y - GB_RHF * y2 - (GB_R - GB_RHF) * y2l;
       double vv = (fb - v.spost) * Gh; double o = vv + v.spost; v.spost = flush_later(o + vv); v.sfb = flush_later(fb - o); }
-#ifndef PRO8_SP16
     if (!std::isfinite(y)) { for (auto& s : v.s) s = 0; v.sfb = v.spost = 0; y = 0; }
-#endif
     y *= GB_OUT;
+#endif
     // VCA (+ aftertouch VCA modulation and bend -> volume)
 #ifdef PRO8_SP16
     if (controls.hpBlend > 0) {
@@ -1446,8 +1419,8 @@ double Engine::silence_failed_filters(const int* active, int count, const double
             mix += outputs[k];
             continue;
         }
-        for (auto& state : v.s) state = 0;
-        v.sfb = v.spost = v.hpBand = v.hpLow = 0;
+        v.filter = {};
+        v.hpBand = v.hpLow = 0;
     }
     return std::isfinite(mix) ? mix : 0.0;
 }
@@ -1456,9 +1429,7 @@ double Engine::silence_failed_filters(const int* active, int count, const double
 void Engine::flush_block_states() {
     for (int i = 0; i < pool(); ++i) {
         auto& v = V[i];
-        for (double& state : v.s) state = flush_denorm(state);
-        v.spost = flush_denorm(v.spost);
-        v.sfb = flush_denorm(v.sfb);
+        for (double& state : v.filter.state) state = flush_denorm(state);
         v.mx_a = flush_denorm(v.mx_a);
         v.mx_b = flush_denorm(v.mx_b);
         v.nz = flush_denorm(v.nz);
