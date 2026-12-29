@@ -2,7 +2,7 @@
 
 **A mono synth for [DriftOS](https://github.com/hdslave/DriftOS) with up to four voices.**
 
-[**Download PRO1 1.2.1 for SP-16**](https://github.com/hdslave/PRO8-SP16/releases/download/v1.2.1/PRO1-1.2.1-SP-16.zip) · [Install and play](sp16/README.md#install) · [Release notes and checksum](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.2.1)
+[**Download PRO1 1.3.0 for SP-16**](https://github.com/hdslave/PRO8-SP16/releases/download/v1.3.0/PRO1-1.3.0-SP-16.zip) · [Install and play](sp16/README.md#install) · [Release notes and checksum](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.3.0)
 
 ![PRO1 starts with one voice on the Voice page](docs/media/sp16/pro1-voice.png)
 
@@ -14,7 +14,8 @@ The mono design takes its cues from the TORAIZ AS-1. Oscillator A has a triangle
 A resonant four-pole low-pass feeds a two-pole resonant high-pass.
 
 **Sound changes in 1.3.0** — The new oscillators and low-pass change the sound of existing projects.
-The 1.2.1 download above still has the previous sound. The [tone guide](sp16/README.md#voice-and-tone)
+Keep [1.2.1](https://github.com/hdslave/PRO8-SP16/releases/tag/v1.2.1) for exact recalls.
+The [tone guide](sp16/README.md#voice-and-tone)
 explains how the existing controls respond and how to play the resonating filter.
 The design draws on the [AS-1 specifications](https://www.pioneerdj.com/en/product/music-production/toraiz-as-1/).
 It has not been calibrated against a physical AS-1.
