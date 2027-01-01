@@ -128,7 +128,7 @@ and live playing on the physical SP-16 remain unverified.
 
 ## Build
 
-Use the [sp16plugins SDK](https://github.com/hdslave/sp16plugins), CMake, a C++17 compiler and
+Use the [sp16plugins SDK](https://github.com/PimpMySP16/sp16plugins), CMake, a C++17 compiler and
 Python 3. The build embeds the factory bank from the source tree.
 
 To build for the DriftOS desktop preview, configure a Linux ARM64 build from the repository root. Use a
